@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { verifyPassword, hashPassword } from './auth.js'
-import { changeOwnPassword, createStaff, resetStaffPassword, updateStaff, validateNewStaff } from './staff.js'
+import { changeOwnPassword, createStaff, linkStaffPerson, resetStaffPassword, updateStaff, validateNewStaff } from './staff.js'
 
 it('validates one of the five staff roles before opening a transaction', () => {
   expect(() => validateNewStaff({ email: 'u@example.com', fullName: 'Desk Example', role: 'OWNER' })).toThrow()
@@ -95,4 +95,129 @@ it('rotates the current password, clears forced change and invalidates old sessi
   expect(await verifyPassword('new-secret-password-456', newHash)).toBe(true)
   expect(queries.some((sql) => sql.includes('must_change_password=false'))).toBe(true)
   expect(queries.some((sql) => sql.includes('INSERT INTO audit_logs'))).toBe(true)
+})
+
+it('auto-links a single exact-name member match and backfills missing email on staff creation', async () => {
+  const calls: { sql: string; args?: unknown[] }[] = []
+  const client = {
+    query: async (sql: string, args?: unknown[]) => {
+      calls.push({ sql, args })
+      if (sql.includes('WHERE lower(email)=lower($1)')) return { rows: [] }
+      if (sql.includes('FROM people p')) {
+        return {
+          rows: [
+            {
+              id: 'person-1',
+              member_code: 'CM-1030',
+              full_name: 'Joy Nkanta',
+              phone_e164: '+2349031234530',
+              lifecycle_stage: 'MEMBER',
+            },
+          ],
+        }
+      }
+      if (sql.includes('INSERT INTO staff_users')) {
+        return {
+          rows: [
+            {
+              id: 'staff-1',
+              email: 'joy@example.com',
+              full_name: 'Joy Nkanta',
+              role: 'REGISTRATION_DESK',
+              person_id: args?.[4],
+              must_complete_profile: args?.[5],
+            },
+          ],
+        }
+      }
+      return { rows: [] }
+    },
+    release: () => {},
+  }
+  const result = await createStaff(
+    { connect: async () => client } as never,
+    { email: 'joy@example.com', fullName: 'Joy Nkanta', role: 'REGISTRATION_DESK' },
+    'admin'
+  )
+  expect(result.staff.person_id).toBe('person-1')
+  expect(result.staff.must_complete_profile).toBe(false)
+  expect(result).not.toHaveProperty('candidates')
+  expect(calls.some((c) => c.sql.includes('UPDATE people') && c.sql.includes('email = coalesce'))).toBe(true)
+})
+
+it('returns candidate matches when partial or multiple members match by name', async () => {
+  const client = {
+    query: async (sql: string) => {
+      if (sql.includes('WHERE lower(email)=lower($1)')) return { rows: [] }
+      if (sql.includes('FROM people p')) {
+        return {
+          rows: [
+            {
+              id: 'person-1',
+              member_code: 'CM-1030',
+              full_name: 'Joy Nkanta',
+              phone_e164: '+2349031234530',
+              lifecycle_stage: 'MEMBER',
+            },
+          ],
+        }
+      }
+      if (sql.includes('INSERT INTO staff_users')) {
+        return {
+          rows: [
+            {
+              id: 'staff-2',
+              email: 'joy.sunday@example.com',
+              full_name: 'Joy Sunday Nkanta',
+              role: 'REGISTRATION_DESK',
+              person_id: null,
+              must_complete_profile: true,
+            },
+          ],
+        }
+      }
+      return { rows: [] }
+    },
+    release: () => {},
+  }
+  const result = await createStaff(
+    { connect: async () => client } as never,
+    { email: 'joy.sunday@example.com', fullName: 'Joy Sunday Nkanta', role: 'REGISTRATION_DESK' },
+    'admin'
+  )
+  expect(result.staff.person_id).toBeNull()
+  expect(result.candidates).toHaveLength(1)
+  expect(result.candidates?.[0].member_code).toBe('CM-1030')
+})
+
+it('links a staff account to an existing person and backfills missing email', async () => {
+  const calls: { sql: string; args?: unknown[] }[] = []
+  const client = {
+    query: async (sql: string, args?: unknown[]) => {
+      calls.push({ sql, args })
+      if (sql.includes('FROM people WHERE id=$1')) return { rows: [{ id: 'person-1' }] }
+      if (sql.includes('FROM staff_users WHERE person_id=$1')) return { rows: [] }
+      if (sql.includes('UPDATE staff_users SET person_id=$1')) {
+        return {
+          rows: [
+            {
+              id: 'staff-2',
+              email: 'joy.sunday@example.com',
+              full_name: 'Joy Sunday Nkanta',
+              role: 'REGISTRATION_DESK',
+              is_active: true,
+              must_complete_profile: false,
+              person_id: 'person-1',
+            },
+          ],
+        }
+      }
+      return { rows: [] }
+    },
+    release: () => {},
+  }
+  const updated = await linkStaffPerson({ connect: async () => client } as never, 'staff-2', 'person-1', 'admin')
+  expect(updated.person_id).toBe('person-1')
+  expect(calls.some((c) => c.sql.includes('UPDATE people') && c.sql.includes('email = coalesce'))).toBe(true)
+  expect(calls.some((c) => c.sql.includes('STAFF_PERSON_LINKED'))).toBe(true)
 })

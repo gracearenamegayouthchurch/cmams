@@ -41,7 +41,7 @@ import {
 } from './catalogs.js'
 import { archiveCell, assignLeader, assignMember, CellAccessError, createCell, listCellLeaders, listCellMembers, listCells, updateCell, updateCellLocation } from './cells.js'
 import { CellMeetingError, createCellMeeting, listCellMeetingAttendance, listCellMeetings, scanCellCard, transitionCellMeeting } from './cell-meetings.js'
-import { StaffError, changeOwnPassword, createStaff, listStaff, resetStaffPassword, updateStaff } from './staff.js'
+import { StaffError, changeOwnPassword, createStaff, linkStaffPerson, listStaff, resetStaffPassword, updateStaff } from './staff.js'
 import {
   absenteeList,
   attendanceList,
@@ -317,11 +317,21 @@ export async function handleApi(request: Request): Promise<Response> {
           const found = (await client.query('SELECT id FROM people WHERE lower(email) = lower($1) AND deleted_at IS NULL LIMIT 1', [staff.email])).rows[0] as { id: string } | undefined
           if (found) personId = found.id
         }
+        // Also try phone match when email didn't match and a phone was provided
+        if (!personId && formattedPhone) {
+          const byPhone = (await client.query(
+            `SELECT id FROM people WHERE phone_e164 = $1 AND deleted_at IS NULL
+               AND lifecycle_stage NOT IN ('ARCHIVED','INACTIVE') LIMIT 1`,
+            [formattedPhone]
+          )).rows[0] as { id: string } | undefined
+          if (byPhone) personId = byPhone.id
+        }
 
         if (personId) {
           await client.query(
             `UPDATE people
-             SET phone_e164 = coalesce($1, phone_e164),
+             SET email = coalesce(nullif(email, ''), lower($9)),
+                 phone_e164 = coalesce($1, phone_e164),
                  compound_id = $2,
                  room = $3,
                  birth_month = $4,
@@ -339,6 +349,7 @@ export async function handleApi(request: Request): Promise<Response> {
               profileBody.birthYear || null,
               profileBody.academicLevel || null,
               personId,
+              staff.email,
             ]
           )
         } else {
@@ -434,12 +445,16 @@ export async function handleApi(request: Request): Promise<Response> {
       if (method === 'GET') return json({ staff: await listStaff(getDb()) })
       return json(await createStaff(getDb(), await request.json(), staff.id), 201)
     }
-    const staffMatch = path.match(/^\/api\/v1\/staff\/([0-9a-f-]{36})(?:\/(reset-password))?$/i)
+    const staffMatch = path.match(/^\/api\/v1\/staff\/([0-9a-f-]{36})(?:\/(reset-password|link-person))?$/i)
     if (staffMatch && (method === 'PATCH' || method === 'POST')) {
       if (!allow(staff.role, 'staff')) return json({ error: 'Action not permitted' }, 403)
       const staffId = z.uuid().parse(staffMatch[1])
       if (method === 'PATCH' && !staffMatch[2]) return json({ staff: await updateStaff(getDb(), staffId, await request.json(), staff.id) })
-      if (method === 'POST' && staffMatch[2]) return json(await resetStaffPassword(getDb(), staffId, staff.id))
+      if (method === 'POST' && staffMatch[2] === 'reset-password') return json(await resetStaffPassword(getDb(), staffId, staff.id))
+      if (method === 'POST' && staffMatch[2] === 'link-person') {
+        const body = z.object({ personId: z.string().uuid().nullable() }).parse(await request.json())
+        return json({ staff: await linkStaffPerson(getDb(), staffId, body.personId, staff.id) })
+      }
       return json({ error: 'Not found' }, 404)
     }
     if (method === 'GET' && path === '/api/v1/cards') {

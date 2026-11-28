@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate, useRouter, useRouteContext } from '@tanstack/react-router'
 import { CheckCircle2, CreditCard, Sparkles } from 'lucide-react'
@@ -93,36 +93,32 @@ export function CompleteProfilePage() {
     queryFn: () => api<ProfileResponse>('/api/v1/profile'),
   })
 
-  const [phone, setPhone] = useState('')
-  const [departmentId, setDepartmentId] = useState('')
-  const [region, setRegion] = useState('HOSTEL')
-  const [compoundName, setCompoundName] = useState('')
-  const [room, setRoom] = useState('')
-  const [academicLevel, setAcademicLevel] = useState('100 Level')
-  const [birthMonth, setBirthMonth] = useState('1')
-  const [birthDay, setBirthDay] = useState('1')
-  const [birthYear, setBirthYear] = useState('')
+  const [phoneDraft, setPhone] = useState<string | undefined>(undefined)
+  const [departmentIdDraft, setDepartmentId] = useState<string | undefined>(undefined)
+  const [regionDraft, setRegion] = useState<string | undefined>(undefined)
+  const [compoundNameDraft, setCompoundName] = useState<string | undefined>(undefined)
+  const [roomDraft, setRoom] = useState<string | undefined>(undefined)
+  const [academicLevelDraft, setAcademicLevel] = useState<string | undefined>(undefined)
+  const [birthMonthDraft, setBirthMonth] = useState<string | undefined>(undefined)
+  const [birthDayDraft, setBirthDay] = useState<string | undefined>(undefined)
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [issuedCard, setIssuedCard] = useState<IssuedCard | null>(null)
   const [success, setSuccess] = useState(false)
 
-  // Populate from existing record if already linked
-  useEffect(() => {
-    if (profileQuery.data?.person) {
-      const p = profileQuery.data.person
-      if (p.phone_e164) setPhone(p.phone_e164)
-      if (p.department_id) setDepartmentId(p.department_id)
-      if (p.region) setRegion(p.region)
-      if (p.compound_name) setCompoundName(p.compound_name)
-      if (p.room) setRoom(p.room)
-      if (p.academic_level) setAcademicLevel(p.academic_level)
-      if (p.birth_month) setBirthMonth(String(p.birth_month))
-      if (p.birth_day) setBirthDay(String(p.birth_day))
-      if (p.birth_year) setBirthYear(String(p.birth_year))
-    }
-  }, [profileQuery.data])
+  const existingPerson = profileQuery.data?.person
+  const phone = phoneDraft ?? existingPerson?.phone_e164 ?? ''
+  const departmentId = departmentIdDraft ?? existingPerson?.department_id ?? ''
+  const region = regionDraft ?? existingPerson?.region ?? 'HOSTEL'
+  const compoundName = compoundNameDraft ?? existingPerson?.compound_name ?? ''
+  const room = roomDraft ?? existingPerson?.room ?? ''
+  const academicLevel = academicLevelDraft ?? existingPerson?.academic_level ?? '100 Level'
+  const birthMonth =
+    birthMonthDraft ?? (existingPerson?.birth_month ? String(existingPerson.birth_month) : '1')
+  const birthDay =
+    birthDayDraft ?? (existingPerson?.birth_day ? String(existingPerson.birth_day) : '1')
+  const birthYear = existingPerson?.birth_year ? String(existingPerson.birth_year) : ''
 
   const catalogs = profileQuery.data?.catalogs
   const filteredCompounds =

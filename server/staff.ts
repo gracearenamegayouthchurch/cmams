@@ -33,6 +33,59 @@ export async function listStaff(db: Db) {
   return result.rows
 }
 
+export type PersonCandidate = {
+  id: string
+  member_code: string
+  full_name: string
+  phone: string | null
+  lifecycle_stage: string
+}
+
+/** Search people by normalised full-name similarity (handles middle names / token overlap). */
+async function findPersonCandidates(
+  client: Pick<pg.PoolClient, 'query'>,
+  fullName: string
+): Promise<PersonCandidate[]> {
+  const tokens = fullName
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((t) => t.length >= 2)
+  if (!tokens.length) return []
+  const normalised = tokens.join(' ')
+  const firstToken = tokens[0]
+  const lastToken = tokens[tokens.length - 1]
+  const result = await client.query<PersonCandidate & { phone_e164: string | null }>(
+    `SELECT p.id,
+            p.member_code,
+            (p.first_name || ' ' || p.last_name) AS full_name,
+            p.phone_e164,
+            p.lifecycle_stage
+     FROM people p
+     WHERE p.deleted_at IS NULL
+       AND p.lifecycle_stage NOT IN ('ARCHIVED','INACTIVE')
+       AND (
+         lower(p.first_name || ' ' || p.last_name) ILIKE '%' || $1 || '%'
+         OR (
+           $2 <> $3
+           AND (
+             (lower(p.first_name) ILIKE '%' || $2 || '%' AND lower(p.last_name) ILIKE '%' || $3 || '%')
+             OR (lower(p.first_name) ILIKE '%' || $3 || '%' AND lower(p.last_name) ILIKE '%' || $2 || '%')
+           )
+         )
+       )
+     ORDER BY
+       (lower(p.first_name || ' ' || p.last_name) = $1) DESC,
+       p.registered_at DESC
+     LIMIT 10`,
+    [normalised, firstToken, lastToken]
+  )
+  return result.rows.map(({ phone_e164, ...row }) => ({
+    ...row,
+    phone: phone_e164 ? phone_e164.replace(/(\+\d{3})\d+(\d{2})/, '$1*****$2') : null,
+  }))
+}
+
 export async function createStaff(db: Db, input: unknown, actorId: string) {
   const data = validateNewStaff(input)
   const password = temporaryPassword()
@@ -40,14 +93,38 @@ export async function createStaff(db: Db, input: unknown, actorId: string) {
   const client = await db.connect()
   try {
     await client.query('BEGIN')
+    // 1. Exact email match
     const existingPerson = (
       await client.query(
         'SELECT id FROM people WHERE lower(email)=lower($1) AND deleted_at IS NULL LIMIT 1',
         [data.email]
       )
     ).rows[0] as { id: string } | undefined
-    const personId = existingPerson ? existingPerson.id : null
-    const mustCompleteProfile = !existingPerson
+
+    let personId: string | null = existingPerson?.id ?? null
+    let mustCompleteProfile = !existingPerson
+    let candidates: PersonCandidate[] = []
+
+    // 2. No email match — look for name candidates so the admin can link
+    if (!personId) {
+      candidates = await findPersonCandidates(client, data.fullName)
+      // Auto-link only when there is exactly one strong (exact) name match
+      if (candidates.length === 1) {
+        const normalised = data.fullName.trim().toLowerCase().replace(/\s+/g, ' ')
+        if (candidates[0].full_name.toLowerCase() === normalised) {
+          personId = candidates[0].id
+          mustCompleteProfile = false
+          candidates = []
+          await client.query(
+            `UPDATE people
+             SET email = coalesce(nullif(email, ''), lower($2)),
+                 updated_at = now()
+             WHERE id = $1 AND (email IS NULL OR email = '')`,
+            [personId, data.email]
+          )
+        }
+      }
+    }
 
     const created = await client.query(
       `INSERT INTO staff_users(email,full_name,password_hash,role,must_change_password,person_id,must_complete_profile)
@@ -62,10 +139,59 @@ export async function createStaff(db: Db, input: unknown, actorId: string) {
       [actorId, staff.id, data.role]
     )
     await client.query('COMMIT')
-    return { staff, temporaryPassword: password }
+    return { staff, temporaryPassword: password, ...(candidates.length ? { candidates } : {}) }
   } catch (error) {
     await client.query('ROLLBACK')
     if (isUniqueViolation(error)) throw new StaffError('A staff account with this email already exists', 409)
+    throw error
+  } finally { client.release() }
+}
+
+/** Link (or unlink) a staff account to an existing person profile. */
+export async function linkStaffPerson(db: Db, staffId: string, personId: string | null, actorId: string) {
+  const client = await db.connect()
+  try {
+    await client.query('BEGIN')
+    // Verify person exists (if linking)
+    if (personId) {
+      const person = (await client.query(
+        'SELECT id FROM people WHERE id=$1 AND deleted_at IS NULL AND lifecycle_stage NOT IN (\'ARCHIVED\',\'INACTIVE\')',
+        [personId]
+      )).rows[0] as { id: string } | undefined
+      if (!person) throw new StaffError('Person profile not found or inactive', 404)
+      // Ensure person not already linked to another active staff
+      const conflict = (await client.query(
+        'SELECT id FROM staff_users WHERE person_id=$1 AND id<>$2 AND is_active=true',
+        [personId, staffId]
+      )).rows[0]
+      if (conflict) throw new StaffError('This member profile is already linked to another active staff account', 409)
+    }
+    const updated = (await client.query(
+      `UPDATE staff_users SET person_id=$1, must_complete_profile=CASE WHEN $1::uuid IS NULL THEN true ELSE false END
+       WHERE id=$2 AND is_active=true
+       RETURNING id,email,full_name,role,is_active,must_complete_profile,person_id`,
+      [personId, staffId]
+    )).rows[0] as { id: string; email: string; full_name: string } | undefined
+    if (!updated) throw new StaffError('Active staff account not found', 404)
+    // Auto-complete missing email on the linked person profile if empty
+    if (personId) {
+      await client.query(
+        `UPDATE people
+         SET email = coalesce(nullif(email, ''), lower($2)),
+             updated_at = now()
+         WHERE id = $1 AND (email IS NULL OR email = '')`,
+        [personId, updated.email]
+      )
+    }
+    await client.query(
+      `INSERT INTO audit_logs(actor_staff_id,action_type,target_entity,target_id,new_state)
+       VALUES($1,'STAFF_PERSON_LINKED','staff',$2,jsonb_build_object('person_id',$3::text))`,
+      [actorId, staffId, personId]
+    )
+    await client.query('COMMIT')
+    return updated
+  } catch (error) {
+    await client.query('ROLLBACK')
     throw error
   } finally { client.release() }
 }
