@@ -171,7 +171,17 @@ export async function linkStaffPerson(db: Db, staffId: string, personId: string 
        WHERE id=$2 AND is_active=true
        RETURNING id,email,full_name,role,is_active,must_complete_profile,person_id`,
       [personId, staffId]
-    )).rows[0] as { id: string; email: string; full_name: string } | undefined
+    )).rows[0] as
+      | {
+          id: string
+          email: string
+          full_name: string
+          role: StaffRole
+          is_active: boolean
+          must_complete_profile: boolean
+          person_id: string | null
+        }
+      | undefined
     if (!updated) throw new StaffError('Active staff account not found', 404)
     // Auto-complete missing email on the linked person profile if empty
     if (personId) {
