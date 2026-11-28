@@ -36,10 +36,10 @@ export async function scanCard(
     const owner = await db.query(
       `SELECT p.id, p.member_code, (p.first_name || ' ' || p.last_name) AS full_name,
               (SELECT ac.short_code FROM qr_cards ac WHERE ac.person_id = p.id AND ac.status = 'ACTIVE' LIMIT 1) AS active_short_code,
-              EXISTS(SELECT 1 FROM attendance_records a WHERE a.service_id = $3 AND a.person_id = p.id) AS already_checked_in
+              EXISTS(SELECT 1 FROM attendance_records a WHERE a.service_id = $3::uuid AND a.person_id = p.id) AS already_checked_in
        FROM qr_cards c
        JOIN people p ON p.id = c.person_id
-       WHERE ((c.token_hash = $1 AND $1 IS NOT NULL) OR (c.short_code = $2 AND $2 IS NOT NULL))
+       WHERE ((c.token_hash = $1::char(64) AND $1::char(64) IS NOT NULL) OR (c.short_code = $2::varchar(10) AND $2::varchar(10) IS NOT NULL))
          AND p.deleted_at IS NULL
          AND p.lifecycle_stage NOT IN ('ARCHIVED', 'INACTIVE')
        LIMIT 1`,
