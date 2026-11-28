@@ -191,7 +191,7 @@ export async function assignMember(db: Db, cellId: string, personId: string, act
     await client.query('INSERT INTO cell_memberships(cell_id,person_id,assigned_by_staff_id) VALUES($1,$2,$3)', [cell, person, actor.id])
     await client.query(
       `INSERT INTO audit_logs(actor_staff_id,action_type,target_entity,target_id,new_state)
-       VALUES($1,'CELL_MEMBER_ASSIGNED','person',$2,jsonb_build_object('cell_id',$3))`, [actor.id, person, cell]
+       VALUES($1,'CELL_MEMBER_ASSIGNED','person',$2,jsonb_build_object('cell_id',$3::text))`, [actor.id, person, cell]
     )
     await client.query('COMMIT')
   } catch (error) {
@@ -219,7 +219,7 @@ export async function assignLeader(db: Db, cellId: string, staffId: string, acto
     await client.query('INSERT INTO cell_leader_assignments(cell_id,staff_id,assigned_by_staff_id) VALUES($1,$2,$3)', [cell, leader, actor.id])
     await client.query(
       `INSERT INTO audit_logs(actor_staff_id,action_type,target_entity,target_id,new_state)
-       VALUES($1,'CELL_LEADER_ASSIGNED','cell',$2,jsonb_build_object('leader_id',$3))`, [actor.id, cell, leader]
+       VALUES($1,'CELL_LEADER_ASSIGNED','cell',$2,jsonb_build_object('leader_id',$3::text))`, [actor.id, cell, leader]
     )
     await client.query('COMMIT')
   } catch (error) {

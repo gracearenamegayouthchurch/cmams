@@ -98,7 +98,7 @@ export async function manualCheckin(
       return existing.rows.length ? { outcome: 'ALREADY_CHECKED_IN', checked_in_at: existing.rows[0].checked_in_at } : { outcome: 'SERVICE_CLOSED' }
     }
     await client.query(`INSERT INTO audit_logs(actor_staff_id,action_type,target_entity,target_id,new_state)
-      VALUES($1,'MANUAL_CHECKIN','attendance',$2,jsonb_build_object('reason',$3,'method',$4::text))`, [staffId, inserted.rows[0].id, explanation, method])
+      VALUES($1,'MANUAL_CHECKIN','attendance',$2,jsonb_build_object('reason',$3::text,'method',$4::text))`, [staffId, inserted.rows[0].id, explanation, method])
     await client.query('COMMIT')
     return { outcome: 'CHECKED_IN', checked_in_at: inserted.rows[0].checked_in_at }
   } catch (error) {

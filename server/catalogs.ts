@@ -80,7 +80,7 @@ export async function updateCompound(
     if (!result.rows.length) throw new CatalogError('Compound not found')
     await client.query(
       `INSERT INTO audit_logs(actor_staff_id,action_type,target_entity,target_id,new_state)
-       VALUES($1,'COMPOUND_UPDATED','compound',$2,jsonb_build_object('region',$3))`,
+       VALUES($1,'COMPOUND_UPDATED','compound',$2,jsonb_build_object('region',$3::text))`,
       [actorId, key, data.region]
     )
     await client.query('COMMIT')
@@ -122,7 +122,7 @@ export async function mergeCompounds(
     await client.query('UPDATE compounds SET is_active=false,updated_at=now() WHERE id=$1', [source])
     await client.query(
       `INSERT INTO audit_logs(actor_staff_id,action_type,target_entity,target_id,new_state)
-       VALUES($1,'COMPOUND_MERGED','compound',$2,jsonb_build_object('merged_id',$3))`,
+       VALUES($1,'COMPOUND_MERGED','compound',$2,jsonb_build_object('merged_id',$3::text))`,
       [actorId, target, source]
     )
     await client.query('COMMIT')
