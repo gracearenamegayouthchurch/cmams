@@ -9,17 +9,26 @@ describe('CMAMS navigation', () => {
     expect(links).toEqual([
       'Dashboard',
       'Analytics',
+      'Reports',
+      'Services',
       'Scan',
       'Registration',
       'First-Timers',
-      'SMS',
-      'Cells',
       'Members',
-      'Services',
+      'Cells',
       'Cards',
-      'Reports',
+      'SMS',
       'Staff',
       'Catalogs',
+    ])
+  })
+
+  it('groups pages by the job someone is doing', () => {
+    expect(sidebarData.navGroups.map((group) => group.title)).toEqual([
+      'Insights',
+      'Sunday',
+      'People',
+      'Admin',
     ])
   })
 })

@@ -25,7 +25,7 @@ export function AppSidebar({ staff }: { staff: Staff }) {
   const { collapsible, variant } = useLayout()
   return (
     <Sidebar collapsible={collapsible} variant={variant}>
-      <SidebarHeader className='border-b border-sidebar-border pb-3'>
+      <SidebarHeader className='border-b-2 border-brand/50 pb-3'>
         <div className='flex items-center gap-3 px-2 pt-1'>
           <img
             src='/images/gamyc-emblem.png'
@@ -43,19 +43,21 @@ export function AppSidebar({ staff }: { staff: Staff }) {
         </div>
       </SidebarHeader>
       <SidebarContent className='pt-2'>
-        {sidebarData.navGroups.map((props) => (
-          <NavGroup
-            key={props.title}
-            {...props}
-            items={props.items.filter((item) =>
+        {sidebarData.navGroups
+          .map((group) => ({
+            ...group,
+            items: group.items.filter((item) =>
               visibleNavigation(staff.role).includes(item.title)
-            )}
-          />
-        ))}
+            ),
+          }))
+          .filter((group) => group.items.length > 0)
+          .map((group) => (
+            <NavGroup key={group.title} {...group} />
+          ))}
       </SidebarContent>
       <SidebarFooter className='border-t border-sidebar-border p-3'>
         <div className='flex items-center gap-2.5 overflow-hidden px-1'>
-          <span className='flex size-8 shrink-0 items-center justify-center rounded-full bg-sidebar-accent text-xs font-semibold text-sky-700 dark:text-sky-300'>
+          <span className='flex size-8 shrink-0 items-center justify-center rounded-full bg-brand/20 text-xs font-semibold text-sidebar-foreground ring-1 ring-brand/50'>
             {initials(staff.full_name) || 'GA'}
           </span>
           <div className='grid min-w-0 leading-tight group-data-[collapsible=icon]:hidden'>

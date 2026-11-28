@@ -10,6 +10,8 @@ import {
   Clock,
   Keyboard,
   ScanLine,
+  Search,
+  UserCheck,
   UserPlus,
   Volume2,
   VolumeX,
@@ -33,16 +35,37 @@ type Outcome = {
   outcome: string
   message?: string
   checked_in_at?: string
-  person?: { full_name: string; member_code: string }
+  person?: { id?: string; full_name: string; member_code: string }
+  active_short_code?: string | null
+  already_checked_in?: boolean
 }
 
 type RecentScan = Outcome & { id: string; at: string; code: string }
 
 const MANUAL_REASON_PRESETS = [
   'Forgot QR card',
+  'Card replaced',
   'Card damaged',
   'Awaiting card',
 ] as const
+
+const CAMERA_PREF_KEY = 'cmams.scan.camera'
+
+function readCameraPref() {
+  try {
+    return window.localStorage.getItem(CAMERA_PREF_KEY) === 'on'
+  } catch {
+    return false
+  }
+}
+
+function writeCameraPref(on: boolean) {
+  try {
+    window.localStorage.setItem(CAMERA_PREF_KEY, on ? 'on' : 'off')
+  } catch {
+    /* Remembering the camera choice is a convenience only. */
+  }
+}
 
 function formatShortCodeInput(raw: string, previous: string) {
   const cleaned = raw.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 6)
@@ -87,11 +110,13 @@ export function ScanPage() {
     queryFn: () => api<{ services: Service[] }>('/api/v1/services'),
   })
   const [serviceId, setServiceId] = useState('')
+  const [mobileTab, setMobileTab] = useState<'scan' | 'find'>('scan')
   const [shortCode, setShortCode] = useState('')
-  const [cameraOn, setCameraOn] = useState(false)
+  const [cameraOn, setCameraOn] = useState(readCameraPref)
   const [cameraError, setCameraError] = useState('')
   const [soundEnabled, setSoundEnabled] = useState(true)
   const [flashTone, setFlashTone] = useState<'good' | 'duplicate' | 'bad' | null>(null)
+  const [overlayVisible, setOverlayVisible] = useState(false)
   const [status, setStatus] = useState<Outcome | null>(null)
   const [recent, setRecent] = useState<RecentScan[]>([])
   const [busy, setBusy] = useState(false)
@@ -112,6 +137,7 @@ export function ScanPage() {
   const memberSearchRef = useRef<HTMLInputElement>(null)
   const manualReasonRef = useRef<HTMLInputElement>(null)
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const overlayTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const cooldown = useRef(createScanLock())
   const wedge = useRef({ text: '', last: 0 })
 
@@ -125,11 +151,15 @@ export function ScanPage() {
           : 'bad'
     )
     flashTimer.current = setTimeout(() => setFlashTone(null), 700)
+    if (overlayTimer.current) clearTimeout(overlayTimer.current)
+    setOverlayVisible(true)
+    overlayTimer.current = setTimeout(() => setOverlayVisible(false), 2600)
   }, [])
 
   useEffect(() => {
     return () => {
       if (flashTimer.current) clearTimeout(flashTimer.current)
+      if (overlayTimer.current) clearTimeout(overlayTimer.current)
     }
   }, [])
   const openServices =
@@ -247,6 +277,7 @@ export function ScanPage() {
             'Camera access is unavailable. Allow camera permissions in your browser, or enter the 6-character card code below.'
           )
           setCameraOn(false)
+          writeCameraPref(false)
         }
       })
     return () => {
@@ -297,15 +328,24 @@ export function ScanPage() {
     }
   }
 
-  async function manualCheckin(event: FormEvent) {
-    event.preventDefault()
-    if (!selectedMember || !activeId || manualReason.trim().length < 3 || busy)
-      return
+  async function performManualCheckin(
+    target: { id: string; full_name: string; member_code: string },
+    reason: string,
+    recentLabel: string,
+    options?: {
+      clearSelection?: boolean
+      preserveRevokedRecovery?: { active_short_code?: string | null }
+    }
+  ) {
+    const trimmedReason = reason.trim()
+    if (!activeId || trimmedReason.length < 3 || busy || inFlight.current) return
+    inFlight.current = true
     setBusy(true)
     setStatus(null)
     const personSummary = {
-      full_name: `${selectedMember.first_name} ${selectedMember.last_name}`,
-      member_code: selectedMember.member_code,
+      id: target.id,
+      full_name: target.full_name,
+      member_code: target.member_code,
     }
     try {
       const response = await api<Outcome>(
@@ -313,9 +353,9 @@ export function ScanPage() {
         {
           method: 'POST',
           body: JSON.stringify({
-            personId: selectedMember.id,
+            personId: target.id,
             eventId: crypto.randomUUID(),
-            reason: manualReason.trim(),
+            reason: trimmedReason,
           }),
         }
       )
@@ -327,13 +367,16 @@ export function ScanPage() {
           : {}),
       }
       setStatus(enriched)
-      pushRecent(enriched, 'Manual lookup')
+      pushRecent(enriched, recentLabel)
+      triggerFlash(response.outcome)
       signal(response.outcome, soundEnabled)
       if (response.outcome === 'CHECKED_IN') {
-        setManualReason('')
-        setSelectedMember(null)
-        setMemberSearch('')
-        memberSearchRef.current?.focus()
+        if (options?.clearSelection) {
+          setManualReason('')
+          setSelectedMember(null)
+          setMemberSearch('')
+          memberSearchRef.current?.focus()
+        }
         await queryClient.invalidateQueries({ queryKey: ['scan-people'] })
         void queryClient.invalidateQueries({ queryKey: ['dashboard'] })
         void queryClient.invalidateQueries({ queryKey: ['analytics'] })
@@ -345,18 +388,58 @@ export function ScanPage() {
           error instanceof Error
             ? error.message
             : 'Check-in failed. Try again.',
+        ...(options?.preserveRevokedRecovery
+          ? {
+              person: personSummary,
+              active_short_code:
+                options.preserveRevokedRecovery.active_short_code,
+            }
+          : {}),
       }
       setStatus(failure)
-      pushRecent(failure, 'Manual lookup')
+      pushRecent(failure, recentLabel)
+      triggerFlash('NETWORK_ERROR')
     } finally {
+      inFlight.current = false
       setBusy(false)
     }
   }
 
+  async function manualCheckin(event: FormEvent) {
+    event.preventDefault()
+    if (!selectedMember) return
+    await performManualCheckin(
+      {
+        id: selectedMember.id,
+        full_name: `${selectedMember.first_name} ${selectedMember.last_name}`,
+        member_code: selectedMember.member_code,
+      },
+      manualReason,
+      'Manual lookup',
+      { clearSelection: true }
+    )
+  }
+
   const good = status?.outcome === 'CHECKED_IN'
-  const duplicate = status?.outcome === 'ALREADY_CHECKED_IN'
+  const revokedAlreadyCheckedIn =
+    status?.outcome === 'CARD_REVOKED' && Boolean(status.already_checked_in)
+  const duplicate =
+    status?.outcome === 'ALREADY_CHECKED_IN' || revokedAlreadyCheckedIn
+  const canRecoverRevoked =
+    Boolean(activeId) &&
+    Boolean(status?.person?.id) &&
+    !revokedAlreadyCheckedIn &&
+    (status?.outcome === 'CARD_REVOKED' ||
+      (status?.outcome === 'NETWORK_ERROR' &&
+        status.active_short_code !== undefined))
   const statusCopy = status
-    ? describeScanOutcome(status.outcome, status.message)
+    ? revokedAlreadyCheckedIn
+      ? {
+          heading: 'Already checked in',
+          detail:
+            'Already recorded for this service (this old card was replaced).',
+        }
+      : describeScanOutcome(status.outcome, status.message)
     : null
 
   return (
@@ -381,7 +464,6 @@ export function ScanPage() {
                 value={activeId}
                 onChange={(id) => {
                   setServiceId(id)
-                  setCameraOn(false)
                   setStatus(null)
                 }}
               />
@@ -498,21 +580,120 @@ export function ScanPage() {
                 aria-hidden='true'
               />
             )}
-            <div className='min-w-0 flex-1'>
-              <p className='text-lg leading-snug font-semibold'>
-                {statusCopy.heading}
-              </p>
-              <p className='mt-0.5 text-sm opacity-90'>
-                {status.person
-                  ? `${status.person.full_name} · ${status.person.member_code}`
-                  : statusCopy.detail}
-              </p>
+            <div className='min-w-0 flex-1 space-y-2'>
+              <div>
+                <p className='text-lg leading-snug font-semibold'>
+                  {statusCopy.heading}
+                </p>
+                <p className='mt-0.5 text-sm opacity-90'>
+                  {status.person
+                    ? `${status.person.full_name} · ${status.person.member_code}`
+                    : statusCopy.detail}
+                </p>
+                {status.outcome === 'CARD_REVOKED' && status.person && (
+                  <p className='mt-1 text-xs opacity-85'>
+                    {revokedAlreadyCheckedIn
+                      ? statusCopy.detail
+                      : status.active_short_code
+                        ? `Old card was replaced (current code: ${status.active_short_code}).`
+                        : 'This card was revoked. You can still check them in right here.'}
+                  </p>
+                )}
+                {status.outcome === 'NETWORK_ERROR' &&
+                  status.person &&
+                  status.message && (
+                    <p className='mt-1 text-xs opacity-85'>{status.message}</p>
+                  )}
+              </div>
+              {canRecoverRevoked && status.person?.id && (
+                <div className='flex flex-wrap items-center gap-2 pt-0.5'>
+                  <Button
+                    type='button'
+                    size='sm'
+                    disabled={busy}
+                    onClick={() => {
+                      const targetId = status.person?.id
+                      if (!targetId || !status.person) return
+                      const reason = status.active_short_code
+                        ? 'Card replaced'
+                        : 'Revoked card'
+                      void performManualCheckin(
+                        {
+                          id: targetId,
+                          full_name: status.person.full_name,
+                          member_code: status.person.member_code,
+                        },
+                        reason,
+                        'Revoked card recovery',
+                        {
+                          preserveRevokedRecovery: {
+                            active_short_code: status.active_short_code ?? null,
+                          },
+                        }
+                      )
+                    }}
+                  >
+                    <UserCheck className='size-4' />
+                    {busy ? 'Checking in…' : 'Check in without card'}
+                  </Button>
+                  <span className='text-xs opacity-75'>
+                    Logs reason:{' '}
+                    {status.active_short_code
+                      ? 'Card replaced'
+                      : 'Revoked card'}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         )}
 
-        <div className='grid gap-6 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]'>
-          <Card className='h-fit overflow-hidden'>
+        <div
+          role='tablist'
+          aria-label='Check-in mode'
+          className='grid grid-cols-2 rounded-lg bg-muted p-1 md:hidden'
+        >
+          <button
+            type='button'
+            role='tab'
+            aria-selected={mobileTab === 'scan'}
+            onClick={() => {
+              setMobileTab('scan')
+              setCameraOn(readCameraPref())
+            }}
+            className={`inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+              mobileTab === 'scan'
+                ? 'bg-background text-foreground shadow-2xs'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <ScanLine className='size-4' aria-hidden='true' />
+            Scan card
+          </button>
+          <button
+            type='button'
+            role='tab'
+            aria-selected={mobileTab === 'find'}
+            onClick={() => {
+              setMobileTab('find')
+              setCameraOn(false)
+              requestAnimationFrame(() => memberSearchRef.current?.focus())
+            }}
+            className={`inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+              mobileTab === 'find'
+                ? 'bg-background text-foreground shadow-2xs'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Search className='size-4' aria-hidden='true' />
+            Find member
+          </button>
+        </div>
+
+        <div className='grid gap-6 md:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]'>
+          <Card
+            className={`h-fit overflow-hidden ${mobileTab === 'find' ? 'hidden md:block' : ''}`}
+          >
             <CardContent className='space-y-5 pt-6'>
               <div
                 className={`relative flex min-h-[260px] items-center justify-center overflow-hidden rounded-xl bg-slate-950 text-sky-300 transition-shadow duration-200 sm:min-h-[340px] ${
@@ -559,6 +740,39 @@ export function ScanPage() {
                     className='pointer-events-none relative size-48 rounded-2xl border-2 border-sky-400 shadow-[0_0_0_9999px_rgba(2,6,23,0.45)] sm:size-56'
                   />
                 )}
+                {status && statusCopy && (
+                  <div
+                    aria-hidden='true'
+                    className={`pointer-events-none absolute inset-x-3 bottom-3 z-10 flex items-center gap-3 rounded-xl px-4 py-3 text-white shadow-lg transition-opacity duration-300 ${
+                      overlayVisible ? 'opacity-100' : 'opacity-0'
+                    } ${
+                      good
+                        ? 'bg-emerald-600/95'
+                        : duplicate
+                          ? 'bg-amber-600/95'
+                          : 'bg-rose-600/95'
+                    }`}
+                  >
+                    {good ? (
+                      <CheckCircle2 className='size-8 shrink-0' />
+                    ) : duplicate ? (
+                      <Clock className='size-8 shrink-0' />
+                    ) : (
+                      <XCircle className='size-8 shrink-0' />
+                    )}
+                    <div className='min-w-0'>
+                      <p className='truncate text-xl leading-tight font-bold sm:text-2xl'>
+                        {status.person?.full_name ??
+                          (good ? 'Welcome' : 'Declined')}
+                      </p>
+                      {!good && (
+                        <p className='text-xs font-medium opacity-90'>
+                          {duplicate ? 'Already here' : 'Needs attention'}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {cameraError && (
@@ -575,7 +789,9 @@ export function ScanPage() {
                   className='w-full sm:w-auto'
                   onClick={() => {
                     setCameraError('')
-                    setCameraOn((enabled) => !enabled)
+                    const next = !cameraOn
+                    writeCameraPref(next)
+                    setCameraOn(next)
                   }}
                 >
                   {cameraOn ? (
@@ -594,7 +810,7 @@ export function ScanPage() {
 
               <div className='border-t pt-5'>
                 <form onSubmit={submit} className='space-y-2'>
-                  <Label htmlFor='short-code'>Card code (shortcode)</Label>
+                  <Label htmlFor='short-code'>Type the card code</Label>
                   <div className='flex flex-wrap gap-2'>
                     <Input
                       ref={shortCodeRef}
@@ -619,8 +835,8 @@ export function ScanPage() {
                     </Button>
                   </div>
                   <p className='text-xs text-muted-foreground'>
-                    USB barcode scanners also work automatically while this page
-                    is open.
+                    Using a handheld scanner? Just scan; it works while this
+                    page is open.
                   </p>
                 </form>
               </div>
@@ -628,12 +844,12 @@ export function ScanPage() {
           </Card>
 
           <div className='space-y-6'>
-            <Card>
+            <Card className={mobileTab === 'scan' ? 'hidden md:block' : ''}>
               <CardHeader>
-                <CardTitle>Forgot QR card? Search by name or phone</CardTitle>
+                <CardTitle>Find member</CardTitle>
                 <CardDescription>
-                  Choose the correct profile, then enter a reason for manual
-                  check-in. Family members may share a phone number.
+                  Search by name, phone, member code, or card code to check in
+                  without a working card.
                 </CardDescription>
               </CardHeader>
               <CardContent className='space-y-4'>
@@ -646,7 +862,7 @@ export function ScanPage() {
                     id='scan-member-search'
                     value={memberSearch}
                     autoComplete='off'
-                    placeholder='Name, phone number or member code'
+                    placeholder='Name, phone, member code, or card code'
                     onChange={(event) => {
                       setMemberSearch(event.target.value)
                       setSelectedMember(null)
@@ -734,7 +950,36 @@ export function ScanPage() {
                       Selected: {selectedMember.first_name}{' '}
                       {selectedMember.last_name} ({selectedMember.member_code})
                     </p>
-                    <div className='space-y-1.5'>
+                    <div className='space-y-2'>
+                      <p className='text-xs font-medium text-muted-foreground'>
+                        No card? Tap the reason to check them in.
+                      </p>
+                      <div className='grid grid-cols-2 gap-2'>
+                        {MANUAL_REASON_PRESETS.map((preset) => (
+                          <Button
+                            key={preset}
+                            type='button'
+                            variant='outline'
+                            disabled={!activeId || busy}
+                            onClick={() =>
+                              void performManualCheckin(
+                                {
+                                  id: selectedMember.id,
+                                  full_name: `${selectedMember.first_name} ${selectedMember.last_name}`,
+                                  member_code: selectedMember.member_code,
+                                },
+                                preset,
+                                'Manual lookup',
+                                { clearSelection: true }
+                              )
+                            }
+                          >
+                            {preset}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className='space-y-1.5 border-t pt-3'>
                       <Label htmlFor='scan-manual-reason'>
                         Reason for manual check-in
                       </Label>
@@ -746,37 +991,19 @@ export function ScanPage() {
                         onChange={(event) =>
                           setManualReason(event.target.value)
                         }
-                        placeholder='Forgot QR card'
+                        placeholder='Or type another reason'
                       />
-                      <div className='flex flex-wrap gap-1.5 pt-0.5'>
-                        {MANUAL_REASON_PRESETS.map((preset) => {
-                          const isPresetActive =
-                            manualReason.trim().toLowerCase() ===
-                            preset.toLowerCase()
-                          return (
-                            <button
-                              key={preset}
-                              type='button'
-                              onClick={() => setManualReason(preset)}
-                              className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                                isPresetActive
-                                  ? 'border-primary bg-primary/10 text-foreground'
-                                  : 'bg-background text-muted-foreground hover:text-foreground'
-                              }`}
-                            >
-                              {preset}
-                            </button>
-                          )
-                        })}
-                      </div>
                     </div>
-                    <Button
-                      disabled={
-                        !activeId || busy || manualReason.trim().length < 3
-                      }
-                    >
-                      {busy ? 'Checking…' : 'Check in without card'}
-                    </Button>
+                    <div className='flex flex-wrap items-center gap-2'>
+                      <Button
+                        type='submit'
+                        disabled={
+                          !activeId || busy || manualReason.trim().length < 3
+                        }
+                      >
+                        {busy ? 'Checking…' : 'Check in without card'}
+                      </Button>
+                    </div>
                     {!activeId && (
                       <p className='text-sm text-muted-foreground'>
                         Open a service before checking in.

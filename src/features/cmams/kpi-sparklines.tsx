@@ -97,13 +97,19 @@ export function KpiSparklines({ metrics }: { metrics: KpiMetric[] }) {
     >
       {metrics.map((metric) => (
         <KpiCard index={hover.index} key={metric.label} metric={metric}>
-          <AreaSparkline
-            color={metric.color}
-            data={metric.data}
-            dataKey='value'
-            height={40}
-            {...hover.sparklineProps}
-          />
+          {metric.data.length > 1 ? (
+            <AreaSparkline
+              color={metric.color}
+              data={metric.data}
+              dataKey='value'
+              height={40}
+              {...hover.sparklineProps}
+            />
+          ) : (
+            <p className='flex h-10 items-end text-xs text-muted-foreground'>
+              No earlier services to compare yet.
+            </p>
+          )}
         </KpiCard>
       ))}
     </div>

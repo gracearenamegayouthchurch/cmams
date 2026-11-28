@@ -290,7 +290,12 @@ export async function listPeoplePaginated(
     FROM people p
     WHERE p.deleted_at IS NULL
        AND ($1 = '' OR p.full_name_normalized ILIKE '%' || lower($1) || '%' OR p.member_code ILIKE '%' || $1 || '%'
-         OR ($5 <> '' AND regexp_replace(coalesce(p.phone_e164, ''), '[^0-9]', '', 'g') LIKE '%' || $5 || '%'))
+         OR ($5 <> '' AND regexp_replace(coalesce(p.phone_e164, ''), '[^0-9]', '', 'g') LIKE '%' || $5 || '%')
+         OR EXISTS (
+           SELECT 1 FROM qr_cards qc
+           WHERE qc.person_id = p.id
+             AND (qc.short_code ILIKE '%' || $1 || '%' OR replace(qc.short_code, '-', '') ILIKE '%' || replace($1, '-', '') || '%')
+         ))
       AND ($2 = '' OR p.lifecycle_stage::text = $2)
     ORDER BY p.registered_at DESC
     LIMIT $3 OFFSET $4`,
@@ -303,7 +308,12 @@ export async function listPeoplePaginated(
         `SELECT count(*)::int AS total_count FROM people p
          WHERE p.deleted_at IS NULL
             AND ($1 = '' OR p.full_name_normalized ILIKE '%' || lower($1) || '%' OR p.member_code ILIKE '%' || $1 || '%'
-              OR ($3 <> '' AND regexp_replace(coalesce(p.phone_e164, ''), '[^0-9]', '', 'g') LIKE '%' || $3 || '%'))
+              OR ($3 <> '' AND regexp_replace(coalesce(p.phone_e164, ''), '[^0-9]', '', 'g') LIKE '%' || $3 || '%')
+              OR EXISTS (
+                SELECT 1 FROM qr_cards qc
+                WHERE qc.person_id = p.id
+                  AND (qc.short_code ILIKE '%' || $1 || '%' OR replace(qc.short_code, '-', '') ILIKE '%' || replace($1, '-', '') || '%')
+              ))
            AND ($2 = '' OR p.lifecycle_stage::text = $2)`,
         [trimmedSearch, validStage, phoneSearch]
       )).rows[0].total_count)

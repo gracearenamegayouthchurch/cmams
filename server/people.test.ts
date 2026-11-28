@@ -472,3 +472,28 @@ it('registers an existing church member directly as MEMBER without queueing a fi
     statements.some(({ sql }) => sql.includes('INSERT INTO sms_outbox'))
   ).toBe(false)
 })
+
+it('finds people by active or revoked card short code in directory and check-in search', async () => {
+  const calls: string[] = []
+  const db = {
+    query: async (sql: string) => {
+      calls.push(sql)
+      return {
+        rows: [
+          {
+            id: 'ada',
+            member_code: 'CM-1001',
+            first_name: 'Ada',
+            last_name: 'Okafor',
+            phone_e164: '+2348031234592',
+            total_count: 1,
+          },
+        ],
+      }
+    },
+  }
+  const result = await listPeoplePaginated(db as never, 'REGISTRATION_DESK', '9K4M7X')
+  expect(result.people).toHaveLength(1)
+  expect(calls[0]).toContain('FROM qr_cards qc')
+  expect(calls[0]).toContain('qc.short_code')
+})

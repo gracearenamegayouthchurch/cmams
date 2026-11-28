@@ -19,11 +19,55 @@ export class IdempotencyConflict extends Error {
   constructor() { super('Idempotency key already used') }
 }
 
-export async function scanCard(db: Pick<pg.Pool, 'query'>, serviceId: string, credential: string, eventId: string, staffId: string) {
+export async function scanCard(
+  db: Pick<pg.Pool, 'query'>,
+  serviceId: string,
+  credential: string,
+  eventId: string,
+  staffId: string
+) {
   const card = credentialLookup(credential)
-  const result = await db.query(`SELECT rpc_process_card_checkin($1::uuid,$2::char(64),$3::varchar(10),$4::uuid,$5::checkin_method,$6::uuid) AS outcome`,
-    [serviceId, card.tokenHash, card.shortCode, eventId, card.method, staffId])
-  return result.rows[0].outcome
+  const result = await db.query(
+    `SELECT rpc_process_card_checkin($1::uuid,$2::char(64),$3::varchar(10),$4::uuid,$5::checkin_method,$6::uuid) AS outcome`,
+    [serviceId, card.tokenHash, card.shortCode, eventId, card.method, staffId]
+  )
+  const outcome = result.rows[0].outcome as Record<string, unknown>
+  if (outcome?.outcome === 'CARD_REVOKED') {
+    const owner = await db.query(
+      `SELECT p.id, p.member_code, (p.first_name || ' ' || p.last_name) AS full_name,
+              (SELECT ac.short_code FROM qr_cards ac WHERE ac.person_id = p.id AND ac.status = 'ACTIVE' LIMIT 1) AS active_short_code,
+              EXISTS(SELECT 1 FROM attendance_records a WHERE a.service_id = $3 AND a.person_id = p.id) AS already_checked_in
+       FROM qr_cards c
+       JOIN people p ON p.id = c.person_id
+       WHERE ((c.token_hash = $1 AND $1 IS NOT NULL) OR (c.short_code = $2 AND $2 IS NOT NULL))
+         AND p.deleted_at IS NULL
+         AND p.lifecycle_stage NOT IN ('ARCHIVED', 'INACTIVE')
+       LIMIT 1`,
+      [card.tokenHash, card.shortCode, serviceId]
+    )
+    const person = owner.rows[0] as
+      | {
+          id: string
+          member_code: string
+          full_name: string
+          active_short_code: string | null
+          already_checked_in: boolean
+        }
+      | undefined
+    if (person) {
+      return {
+        ...outcome,
+        person: {
+          id: person.id,
+          member_code: person.member_code,
+          full_name: person.full_name,
+        },
+        active_short_code: person.active_short_code,
+        already_checked_in: person.already_checked_in,
+      }
+    }
+  }
+  return outcome
 }
 
 export type ManualCheckinMethod = 'MANUAL_SEARCH' | 'VISITOR_DESK_REGISTRATION'

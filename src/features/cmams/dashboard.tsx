@@ -53,20 +53,10 @@ function buildDashboardSeries(
       turnoutPercent: Number(item.turnoutPercent ?? 0),
     }))
 
-  const rows = [...historical, currentRow]
-  if (rows.length === 1) {
-    return [
-      {
-        date: new Date(currentRow.date.getTime() - 7 * 86_400_000),
-        total: 0,
-        members: 0,
-        visitors: 0,
-        turnoutPercent: 0,
-      },
-      currentRow,
-    ]
-  }
-  return rows
+  // Never invent a "zero" point: with only one service on record there is
+  // nothing to compare against, and the KPI cards say so instead of drawing
+  // growth that did not happen.
+  return [...historical, currentRow]
 }
 
 export function DashboardPage() {
@@ -148,23 +138,23 @@ export function DashboardPage() {
 
   const breakdown = data
     ? [
-        { label: 'Members', count: data.members, color: 'bg-sky-500' },
+        { label: 'Members', count: data.members, color: 'var(--chart-2)' },
         {
           label: 'First-timers',
           count: data.first_timers,
-          color: 'bg-emerald-500',
+          color: 'var(--chart-5)',
         },
         {
           label: 'Returning visitors',
           count: data.returning_visitors,
-          color: 'bg-indigo-500',
+          color: 'var(--chart-3)',
         },
         ...(regularOrOther > 0
           ? [
               {
                 label: 'Regular attendees',
                 count: regularOrOther,
-                color: 'bg-slate-400',
+                color: 'var(--muted-foreground)',
               },
             ]
           : []),
@@ -273,8 +263,11 @@ export function DashboardPage() {
                             </div>
                             <div className='h-2 w-full overflow-hidden rounded-full bg-muted'>
                               <div
-                                className={`h-full rounded-full ${row.color} transition-all duration-300`}
-                                style={{ width: `${pct}%` }}
+                                className='h-full rounded-full transition-all duration-300'
+                                style={{
+                                  width: `${pct}%`,
+                                  backgroundColor: row.color,
+                                }}
                               />
                             </div>
                           </div>

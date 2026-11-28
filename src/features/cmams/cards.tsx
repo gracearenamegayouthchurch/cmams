@@ -420,7 +420,8 @@ function CardPreviewModal({
             <ShortCodePill code={card.short_code} />
           </div>
           <DialogDescription>
-            {card.first_name} {card.last_name} · {card.member_code}
+            {card.first_name} {card.last_name} · {card.member_code} · Reprint
+            current card (keeps existing card active)
           </DialogDescription>
         </DialogHeader>
 
@@ -597,6 +598,7 @@ export function CardsPage() {
     new Set()
   )
   const [batchPdfBusy, setBatchPdfBusy] = useState(false)
+  const [recentBatchIssued, setRecentBatchIssued] = useState<IssuedCard[]>([])
   const [bulkRevokeOpen, setBulkRevokeOpen] = useState(false)
   const [bulkRevokeBusy, setBulkRevokeBusy] = useState(false)
   const [batchIssueProgress, setBatchIssueProgress] = useState<{
@@ -803,6 +805,9 @@ export function CardsPage() {
         }
         if (minted.length === 1) {
           setIssued(minted[0])
+          setRecentBatchIssued([])
+        } else {
+          setRecentBatchIssued(minted)
         }
       }
       if (failed > 0) {
@@ -879,6 +884,25 @@ export function CardsPage() {
     }
   }
 
+  async function handleDownloadRecentBatchPdf() {
+    if (!recentBatchIssued.length || batchPdfBusy) return
+    setBatchPdfBusy(true)
+    try {
+      const bytes = await renderBatchCardsPdf(recentBatchIssued)
+      downloadBlob(
+        new Blob([Uint8Array.from(bytes).buffer], { type: 'application/pdf' }),
+        `grace-arena-issued-cards-${recentBatchIssued.length}.pdf`
+      )
+      toast.success(
+        `Downloaded A4 print sheet for ${recentBatchIssued.length} newly issued cards.`
+      )
+    } catch {
+      toast.error('Could not generate the A4 print sheet.')
+    } finally {
+      setBatchPdfBusy(false)
+    }
+  }
+
   function handleCopySelectedList() {
     if (!visibleSelectedCards.length) return
     const lines = visibleSelectedCards.map(
@@ -948,6 +972,44 @@ export function CardsPage() {
           </div>
         )}
 
+        {recentBatchIssued.length > 0 && (
+          <Card className='border-amber-500/45 bg-amber-50/40 dark:bg-amber-950/25'>
+            <CardHeader className='pb-3'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <CardTitle className='text-base'>
+                  {recentBatchIssued.length} new cards ready to print
+                </CardTitle>
+                <Button
+                  type='button'
+                  variant='ghost'
+                  size='sm'
+                  className='h-7 px-2 text-xs text-muted-foreground'
+                  onClick={() => setRecentBatchIssued([])}
+                >
+                  Dismiss
+                </Button>
+              </div>
+              <CardDescription>
+                Print and hand out these cards in the same sitting—members need
+                the new printed badges before service.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className='flex flex-wrap items-center gap-2 pt-0'>
+              <Button
+                type='button'
+                size='sm'
+                disabled={batchPdfBusy}
+                onClick={() => void handleDownloadRecentBatchPdf()}
+              >
+                <FileText className='size-4' />
+                {batchPdfBusy
+                  ? 'Preparing A4 sheet…'
+                  : `Download A4 print sheet (${recentBatchIssued.length})`}
+              </Button>
+            </CardContent>
+          </Card>
+        )}
+
         {issued && (
           <div ref={issuedRef}>
             <CardDownloads
@@ -960,10 +1022,11 @@ export function CardsPage() {
 
         <Card>
           <CardHeader className='pb-4'>
-            <CardTitle>Issue or replace a card</CardTitle>
+            <CardTitle>Issue, reprint, or replace a card</CardTitle>
             <CardDescription>
-              Search by name or member code. Replacing an active card
-              deactivates the previous credential immediately.
+              Use Reprint current card to print another copy without
+              deactivating an active badge. Replacing a card revokes the old
+              one immediately.
             </CardDescription>
           </CardHeader>
           <CardContent className='space-y-4'>
@@ -1045,22 +1108,37 @@ export function CardsPage() {
                               )}
                             </div>
                             {existingCard ? (
-                              <Button
-                                size='sm'
-                                variant='outline'
-                                disabled={issue.isPending || isInactive}
-                                onClick={() =>
-                                  setReplaceTarget({
-                                    personId: person.id,
-                                    name: `${person.first_name} ${person.last_name}`,
-                                    memberCode: person.member_code,
-                                    shortCode: existingCard.short_code,
-                                  })
-                                }
-                              >
-                                <RefreshCw className='size-3.5' />
-                                {isIssuingThis ? 'Replacing…' : 'Replace card'}
-                              </Button>
+                              <div className='flex flex-wrap items-center gap-2'>
+                                <Button
+                                  type='button'
+                                  size='sm'
+                                  variant='outline'
+                                  onClick={() => setPreviewTarget(existingCard)}
+                                >
+                                  <Printer className='size-3.5' />
+                                  Reprint current card
+                                </Button>
+                                <Button
+                                  type='button'
+                                  size='sm'
+                                  variant='outline'
+                                  className='text-destructive hover:bg-destructive/10 hover:text-destructive'
+                                  disabled={issue.isPending || isInactive}
+                                  onClick={() =>
+                                    setReplaceTarget({
+                                      personId: person.id,
+                                      name: `${person.first_name} ${person.last_name}`,
+                                      memberCode: person.member_code,
+                                      shortCode: existingCard.short_code,
+                                    })
+                                  }
+                                >
+                                  <RefreshCw className='size-3.5' />
+                                  {isIssuingThis
+                                    ? 'Replacing…'
+                                    : 'Replace card'}
+                                </Button>
+                              </div>
                             ) : (
                               <Button
                                 size='sm'
@@ -1379,6 +1457,13 @@ export function CardsPage() {
                                   </Button>
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent align='end'>
+                                  <DropdownMenuItem
+                                    onSelect={() => setPreviewTarget(card)}
+                                  >
+                                    <Printer className='size-4' />
+                                    Reprint current card
+                                  </DropdownMenuItem>
+                                  <DropdownMenuSeparator />
                                   <DropdownMenuItem
                                     disabled={issue.isPending}
                                     onSelect={() =>
@@ -1715,6 +1800,7 @@ export function CardsPage() {
         onOpenChange={(open) => {
           if (!open) setReplaceTarget(null)
         }}
+        destructive
         isLoading={issue.isPending}
         title={
           replaceTarget
@@ -1723,11 +1809,9 @@ export function CardsPage() {
         }
         desc={
           replaceTarget
-            ? `A new QR credential and shortcode will be generated for ${replaceTarget.memberCode}.${
-                replaceTarget.shortCode
-                  ? ` Their current card (${replaceTarget.shortCode}) will stop working immediately.`
-                  : ''
-              }`
+            ? `The old card${
+                replaceTarget.shortCode ? ` (${replaceTarget.shortCode})` : ''
+              } for ${replaceTarget.memberCode} stops working immediately. Print the new card before handing it out. If you only need another copy of the existing card, cancel and choose Reprint current card.`
             : ''
         }
         confirmText='Replace card'

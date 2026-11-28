@@ -146,7 +146,7 @@ export function describeScanOutcome(
       return {
         heading: 'Card inactive',
         detail:
-          'This card was replaced or revoked. Ask a supervisor to issue a new card.',
+          'This card was replaced or revoked. Check the person in below without leaving this page.',
       }
     case 'SERVICE_CLOSED':
       return {

@@ -2182,8 +2182,6 @@ describe('CMAMS browser workflows', () => {
     await expect.element(screen.getByText('CM-1002')).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: /Ada Okafor/ }))
     await userEvent.click(screen.getByRole('button', { name: 'Card damaged' }))
-    await expect.element(screen.getByLabelText('Reason for manual check-in')).toHaveValue('Card damaged')
-    await userEvent.click(screen.getByRole('button', { name: 'Check in without card' }))
     await expect.element(screen.getByText('Recent check-ins (this session)')).toBeVisible()
     await expect.element(screen.getByText('Manual lookup')).toBeVisible()
   })
@@ -2686,6 +2684,325 @@ describe('CMAMS browser workflows', () => {
     expect(payloads[0].lifecycleStage).toBe('MEMBER')
     await expect
       .element(screen.getByText('Member', { exact: true }))
+      .toBeVisible()
+  })
+
+  it('recovers from a revoked-card scan in one tap and handles already-checked-in revoked cards', async () => {
+    const serviceId = '9ff41440-0d63-428e-ad12-039d0c244ca8'
+    const manualCalls: { personId?: string; reason?: string }[] = []
+    let alreadyCheckedIn = false
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url === '/api/v1/services')
+          return jsonResponse({
+            services: [
+              {
+                id: serviceId,
+                name: 'Sunday Service',
+                status: 'CHECKIN_OPEN',
+                category: 'SUNDAY_SERVICE',
+                scheduled_start_at: '2026-10-25T08:00:00Z',
+                checkin_opens_at: '2026-10-25T07:00:00Z',
+                checkin_closes_at: '2026-10-25T11:00:00Z',
+              },
+            ],
+          })
+        if (url.endsWith('/check-ins') && init?.method === 'POST') {
+          return jsonResponse({
+            outcome: 'CARD_REVOKED',
+            person: {
+              id: 'person-revoked-1',
+              full_name: 'Ada Okafor',
+              member_code: 'CM-1001',
+            },
+            active_short_code: '7P2-N4M',
+            already_checked_in: alreadyCheckedIn,
+          })
+        }
+        if (url.endsWith('/manual-check-ins') && init?.method === 'POST') {
+          manualCalls.push(
+            JSON.parse(String(init.body)) as {
+              personId?: string
+              reason?: string
+            }
+          )
+          return jsonResponse({ outcome: 'CHECKED_IN' })
+        }
+        return jsonResponse({}, 404)
+      })
+    )
+
+    const screen = await renderWithShell(<ScanPage />)
+    const codeInput = screen.getByLabelText(/card code/i)
+    await userEvent.type(codeInput, '9K4-M7X')
+    await userEvent.click(screen.getByRole('button', { name: /^check in$/i }))
+
+    await expect.element(screen.getByText('Card inactive')).toBeVisible()
+    await expect
+      .element(screen.getByText(/Ada Okafor · CM-1001/))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText(/current code: 7P2-N4M/i))
+      .toBeVisible()
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Check in without card' })
+    )
+    await expect.poll(() => manualCalls.length).toBe(1)
+    expect(manualCalls[0]).toMatchObject({
+      personId: 'person-revoked-1',
+      reason: 'Card replaced',
+    })
+    await expect.element(screen.getByText('Checked in')).toBeVisible()
+
+    // Scanning another revoked card for someone already checked in shows Already checked in without button
+    alreadyCheckedIn = true
+    await userEvent.type(codeInput, '2BC-3DF')
+    await userEvent.click(screen.getByRole('button', { name: /^check in$/i }))
+    await expect.element(screen.getByText('Already checked in')).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Check in without card' }).query()
+    ).toBeNull()
+  })
+
+  it('switches to Find member tab on mobile and checks in with a one-tap Forgot QR card preset', async () => {
+    await page.viewport(390, 844)
+    const serviceId = '9ff41440-0d63-428e-ad12-039d0c244ca8'
+    const manualCalls: { personId?: string; reason?: string }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url === '/api/v1/services')
+          return jsonResponse({
+            services: [
+              {
+                id: serviceId,
+                name: 'Sunday Service',
+                status: 'CHECKIN_OPEN',
+                category: 'SUNDAY_SERVICE',
+                scheduled_start_at: '2026-10-25T08:00:00Z',
+                checkin_opens_at: '2026-10-25T07:00:00Z',
+                checkin_closes_at: '2026-10-25T11:00:00Z',
+              },
+            ],
+          })
+        if (url.startsWith('/api/v1/people?'))
+          return jsonResponse({
+            people: [
+              {
+                id: 'ada',
+                first_name: 'Ada',
+                last_name: 'Okafor',
+                member_code: 'CM-1001',
+                phone: '+234803*****92',
+                lifecycle_stage: 'MEMBER',
+              },
+            ],
+          })
+        if (url.endsWith('/manual-check-ins') && init?.method === 'POST') {
+          manualCalls.push(
+            JSON.parse(String(init.body)) as {
+              personId?: string
+              reason?: string
+            }
+          )
+          return jsonResponse({ outcome: 'CHECKED_IN' })
+        }
+        return jsonResponse({}, 404)
+      })
+    )
+
+    const screen = await renderWithShell(<ScanPage />)
+    await userEvent.click(screen.getByRole('tab', { name: /Find member/i }))
+    await userEvent.type(
+      screen.getByLabelText('Search by name or phone'),
+      '9K4-M7X'
+    )
+    await expect.element(screen.getByText('CM-1001')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: /Ada Okafor/ }))
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Forgot QR card' })
+    )
+    await expect.poll(() => manualCalls.length).toBe(1)
+    expect(manualCalls[0]).toMatchObject({
+      personId: 'ada',
+      reason: 'Forgot QR card',
+    })
+    await expect.element(screen.getByText('Checked in')).toBeVisible()
+  })
+
+  it('offers Reprint current card without revoking and shows a post-batch print prompt', async () => {
+    const personId = '11111111-1111-4111-8111-111111111111'
+    let cardPosts = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.includes('/api/v1/cards')) {
+          return jsonResponse({
+            cards: [
+              {
+                id: 'c1',
+                short_code: '9K4-M7X',
+                person_id: personId,
+                member_code: 'CM-1001',
+                first_name: 'Ada',
+                last_name: 'Okafor',
+                lifecycle_stage: 'MEMBER',
+                scan_count: 1,
+              },
+            ],
+            unissued: [
+              {
+                id: 'u1',
+                member_code: 'CM-1003',
+                first_name: 'Grace',
+                last_name: 'One',
+                lifecycle_stage: 'MEMBER',
+                registered_at: '2026-10-20T09:00:00Z',
+              },
+              {
+                id: 'u2',
+                member_code: 'CM-1004',
+                first_name: 'Grace',
+                last_name: 'Two',
+                lifecycle_stage: 'MEMBER',
+                registered_at: '2026-10-21T09:00:00Z',
+              },
+            ],
+          })
+        }
+        if (url.includes('/api/v1/people?q=')) {
+          return jsonResponse({
+            people: [
+              {
+                id: personId,
+                member_code: 'CM-1001',
+                first_name: 'Ada',
+                last_name: 'Okafor',
+                lifecycle_stage: 'MEMBER',
+              },
+            ],
+          })
+        }
+        if (url.endsWith('/cards') && init?.method === 'POST') {
+          cardPosts++
+          return jsonResponse({
+            card: {
+              memberCode: `CM-100${cardPosts + 2}`,
+              shortCode: `GR${cardPosts}-AAA`,
+              credential: `cma://v1/${'E'.repeat(22)}`,
+            },
+          })
+        }
+        return jsonResponse({}, 404)
+      })
+    )
+
+    const screen = await renderWithShell(<CardsPage />)
+    await expect.element(screen.getByText('Ada Okafor')).toBeVisible()
+    await userEvent.type(screen.getByLabelText(/find person/i), 'Ada')
+    await userEvent.click(
+      screen.getByRole('button', { name: /Reprint current card/i })
+    )
+    await expect
+      .element(screen.getByRole('heading', { name: 'Member check-in card' }))
+      .toBeVisible()
+    expect(cardPosts).toBe(0)
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Back to cards' }).first()
+    )
+
+    await userEvent.click(screen.getByRole('tab', { name: /Unissued members/i }))
+    await userEvent.click(screen.getByLabelText('Select Grace One'))
+    await userEvent.click(screen.getByLabelText('Select Grace Two'))
+    await userEvent.click(
+      screen.getByRole('button', { name: /Issue selected \(2\)/i })
+    )
+    await expect
+      .element(screen.getByText('2 new cards ready to print'))
+      .toBeVisible()
+    await expect
+      .element(
+        screen.getByRole('button', { name: /Download A4 print sheet \(2\)/i })
+      )
+      .toBeVisible()
+  })
+
+  it('supports one-click Quick check in from Existing member search results on Desk', async () => {
+    const serviceId = '9ff41440-0d63-428e-ad12-039d0c244ca8'
+    const manualBodies: { personId?: string; reason?: string }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.startsWith('/api/v1/catalogs'))
+          return jsonResponse({ compounds: [], departments: [], regions: [] })
+        if (url.startsWith('/api/v1/cells')) return jsonResponse({ cells: [] })
+        if (url.endsWith('/manual-check-ins') && init?.method === 'POST') {
+          manualBodies.push(
+            JSON.parse(String(init.body)) as {
+              personId?: string
+              reason?: string
+            }
+          )
+          return jsonResponse({ outcome: 'CHECKED_IN' })
+        }
+        if (url.startsWith('/api/v1/services'))
+          return jsonResponse({
+            services: [
+              {
+                id: serviceId,
+                name: 'Sunday Service',
+                category: 'SUNDAY_SERVICE',
+                status: 'CHECKIN_OPEN',
+                scheduled_start_at: '2026-10-25T08:00:00Z',
+                checkin_opens_at: '2026-10-25T07:00:00Z',
+                checkin_closes_at: '2026-10-25T11:00:00Z',
+              },
+            ],
+          })
+        if (url.startsWith('/api/v1/people?'))
+          return jsonResponse({
+            people: [
+              {
+                id: 'ada-id',
+                member_code: 'CM-1001',
+                first_name: 'Ada',
+                last_name: 'Okafor',
+                phone: '+234803*****92',
+                lifecycle_stage: 'MEMBER',
+                attendance_count: 3,
+              },
+            ],
+          })
+        return jsonResponse({}, 404)
+      })
+    )
+
+    const screen = await renderWithShell(<DeskPage />)
+    await userEvent.click(screen.getByLabelText('Existing member'))
+    await userEvent.type(
+      screen.getByLabelText('Search members by name, phone or code'),
+      'Ada'
+    )
+    await expect.element(screen.getByText('CM-1001')).toBeVisible()
+    await userEvent.click(
+      screen.getByRole('button', { name: /^Quick check-in$/i })
+    )
+    await expect.poll(() => manualBodies.length).toBe(1)
+    expect(manualBodies[0]).toMatchObject({
+      personId: 'ada-id',
+      reason: 'Forgot QR card',
+    })
+    await expect
+      .element(screen.getByText('Ada Okafor — checked in.'))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('Checked in', { exact: true }))
       .toBeVisible()
   })
 })

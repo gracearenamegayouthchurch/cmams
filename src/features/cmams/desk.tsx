@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { CheckCircle2, CreditCard, Search, UserCheck } from 'lucide-react'
@@ -54,11 +54,8 @@ function normalizeDeskPhone(raw: string): string {
   return cleaned
 }
 
-function parseInitialDeskQuery() {
-  if (typeof window === 'undefined') {
-    return { firstName: '', lastName: '', phone: '' }
-  }
-  const q = new URLSearchParams(window.location.search).get('q')?.trim() ?? ''
+function parseDeskPrefill(raw: string) {
+  const q = raw.trim()
   if (!q) return { firstName: '', lastName: '', phone: '' }
   if (/^[+\d\s()-]{6,}$/.test(q)) {
     return { firstName: '', lastName: '', phone: q }
@@ -71,12 +68,29 @@ function parseInitialDeskQuery() {
   }
 }
 
+function parseInitialDeskQuery() {
+  if (typeof window === 'undefined') {
+    return { firstName: '', lastName: '', phone: '' }
+  }
+  return parseDeskPrefill(
+    new URLSearchParams(window.location.search).get('q') ?? ''
+  )
+}
+
 export function DeskPage() {
   const queryClient = useQueryClient()
+  const memberSearchRef = useRef<HTMLInputElement>(null)
+  const checkinInFlight = useRef(false)
   const [initialPrefill] = useState(parseInitialDeskQuery)
   const [mode, setMode] = useState<'new' | 'existing'>('new')
   const [memberSearch, setMemberSearch] = useState('')
   const [selectedMember, setSelectedMember] = useState<Person | null>(null)
+  const [checkedInSessionIds, setCheckedInSessionIds] = useState<Set<string>>(
+    new Set()
+  )
+  const [checkingInPersonId, setCheckingInPersonId] = useState<string | null>(
+    null
+  )
   const [firstName, setFirstName] = useState(initialPrefill.firstName)
   const [lastName, setLastName] = useState(initialPrefill.lastName)
   const [phone, setPhone] = useState(initialPrefill.phone)
@@ -182,6 +196,9 @@ export function DeskPage() {
     setMode(next)
     setError('')
     setMessage('')
+    if (next === 'existing') {
+      requestAnimationFrame(() => memberSearchRef.current?.focus())
+    }
   }
 
   function resetRegistrationForm() {
@@ -408,12 +425,16 @@ export function DeskPage() {
     method?: 'MANUAL_SEARCH' | 'VISITOR_DESK_REGISTRATION'
   ) {
     const reasonText = (defaultReason ?? manualReason).trim()
-    if (!activeId || reasonText.length < 3) {
-      setError(
-        'Choose an open service and enter a brief reason (3+ characters).'
-      )
+    if (!activeId || reasonText.length < 3 || checkinInFlight.current) {
+      if (!activeId || reasonText.length < 3) {
+        setError(
+          'Choose an open service and enter a brief reason (3+ characters).'
+        )
+      }
       return
     }
+    checkinInFlight.current = true
+    setCheckingInPersonId(existing.id)
     setBusy(true)
     setError('')
     try {
@@ -440,12 +461,22 @@ export function DeskPage() {
         result.outcome === 'CHECKED_IN' ||
         result.outcome === 'ALREADY_CHECKED_IN'
       ) {
+        setCheckedInSessionIds((prev) => {
+          const next = new Set(prev)
+          next.add(existing.id)
+          return next
+        })
         if (person?.id === existing.id) {
           setCheckedInPersonId(existing.id)
         }
         if (!defaultReason) {
           setManualReason('')
         }
+        if (mode === 'existing') {
+          memberSearchRef.current?.focus()
+          memberSearchRef.current?.select()
+        }
+        void queryClient.invalidateQueries({ queryKey: ['desk-members'] })
         void queryClient.invalidateQueries({ queryKey: ['dashboard'] })
         void queryClient.invalidateQueries({ queryKey: ['analytics'] })
       }
@@ -454,6 +485,8 @@ export function DeskPage() {
         reason instanceof Error ? reason.message : 'Check-in was not recorded'
       )
     } finally {
+      checkinInFlight.current = false
+      setCheckingInPersonId(null)
       setBusy(false)
     }
   }
@@ -1036,6 +1069,7 @@ export function DeskPage() {
                       aria-hidden='true'
                     />
                     <Input
+                      ref={memberSearchRef}
                       id='member-search'
                       className='pl-9'
                       autoComplete='off'
@@ -1044,18 +1078,19 @@ export function DeskPage() {
                         setMemberSearch(event.target.value)
                         setSelectedMember(null)
                       }}
-                      placeholder='Name, phone or code'
+                      placeholder='Name, phone, member code, or card code'
                     />
                   </div>
                   <p className='text-xs text-muted-foreground'>
-                    Search by name, phone number or member code before creating
-                    a new record.
+                    Search by name, phone, member code, or card code, then click
+                    Quick check-in or select a profile for details.
                   </p>
                 </div>
 
                 {memberSearch.trim().length === 0 ? (
                   <p className='text-sm text-muted-foreground'>
-                    Start typing a name, phone number or member code.
+                    Start typing a name, phone number, member code, or card
+                    code.
                   </p>
                 ) : memberSearchPending ? (
                   <p role='status' className='text-sm text-muted-foreground'>
@@ -1080,7 +1115,13 @@ export function DeskPage() {
                       size='sm'
                       variant='outline'
                       className='mt-3'
-                      onClick={() => chooseMode('new')}
+                      onClick={() => {
+                        const prefill = parseDeskPrefill(memberSearch)
+                        if (prefill.firstName) setFirstName(prefill.firstName)
+                        if (prefill.lastName) setLastName(prefill.lastName)
+                        if (prefill.phone) setPhone(prefill.phone)
+                        chooseMode('new')
+                      }}
                     >
                       Register as new member
                     </Button>
@@ -1089,43 +1130,80 @@ export function DeskPage() {
                   <div className='space-y-2'>
                     {memberMatches.map((match) => {
                       const selected = selectedMember?.id === match.id
+                      const isDone = checkedInSessionIds.has(match.id)
+                      const isRowBusy = busy && checkingInPersonId === match.id
                       return (
-                        <button
+                        <div
                           key={match.id}
-                          type='button'
-                          aria-pressed={selected}
-                          onClick={() => {
-                            setSelectedMember(match)
-                            setError('')
-                            setMessage('')
-                          }}
-                          className={`block w-full rounded-xl border p-3.5 text-left transition-colors ${
+                          className={`flex items-center justify-between gap-3 rounded-xl border p-3 transition-colors ${
                             selected
                               ? 'border-sky-500/60 bg-sky-50/70 dark:bg-sky-950/30'
                               : 'bg-muted/20 hover:bg-muted/40'
                           }`}
                         >
-                          <div className='flex flex-wrap items-center justify-between gap-2'>
-                            <strong className='text-sm'>
-                              {match.first_name} {match.last_name}
-                            </strong>
-                            <span className='font-mono text-xs text-muted-foreground'>
-                              {match.member_code}
-                            </span>
-                          </div>
-                          <p className='mt-1 text-xs text-muted-foreground'>
-                            {formatStage(match.lifecycle_stage)}
-                            {match.last_attended_at
-                              ? ` · Last attended ${new Date(
-                                  match.last_attended_at
-                                ).toLocaleDateString(undefined, {
-                                  month: 'short',
-                                  day: 'numeric',
-                                  year: 'numeric',
-                                })}`
-                              : ' · No prior check-in'}
-                          </p>
-                        </button>
+                          <button
+                            type='button'
+                            aria-pressed={selected}
+                            onClick={() => {
+                              setSelectedMember(match)
+                              setError('')
+                              setMessage('')
+                            }}
+                            className='min-w-0 flex-1 text-left'
+                          >
+                            <div className='flex flex-wrap items-center gap-2'>
+                              <strong className='truncate text-sm'>
+                                {match.first_name} {match.last_name}
+                              </strong>
+                              <span className='font-mono text-xs text-muted-foreground'>
+                                {match.member_code}
+                              </span>
+                            </div>
+                            <p className='mt-1 text-xs text-muted-foreground'>
+                              {formatStage(match.lifecycle_stage)}
+                              {match.last_attended_at
+                                ? ` · Last attended ${new Date(
+                                    match.last_attended_at
+                                  ).toLocaleDateString(undefined, {
+                                    month: 'short',
+                                    day: 'numeric',
+                                    year: 'numeric',
+                                  })}`
+                                : ' · No prior check-in'}
+                            </p>
+                          </button>
+                          {activeId &&
+                            (isDone ? (
+                              <Badge
+                                variant='outline'
+                                className='shrink-0 border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-200'
+                              >
+                                <CheckCircle2
+                                  className='mr-1 size-3'
+                                  aria-hidden='true'
+                                />
+                                Checked in
+                              </Badge>
+                            ) : (
+                              <Button
+                                type='button'
+                                size='sm'
+                                className='shrink-0'
+                                disabled={busy}
+                                onClick={() =>
+                                  void manualCheckin(
+                                    match,
+                                    manualReason.trim().length >= 3
+                                      ? manualReason.trim()
+                                      : 'Forgot QR card'
+                                  )
+                                }
+                              >
+                                <UserCheck className='size-3.5' />
+                                {isRowBusy ? 'Checking…' : 'Quick check-in'}
+                              </Button>
+                            ))}
+                        </div>
                       )
                     })}
                   </div>
@@ -1391,6 +1469,18 @@ export function DeskPage() {
                       >
                         <UserCheck className='size-4' />
                         Check in
+                      </Button>
+                      <Button
+                        type='button'
+                        variant='outline'
+                        size='sm'
+                        disabled={busy}
+                        onClick={() =>
+                          void manualCheckin(selectedMember, 'Forgot QR card')
+                        }
+                      >
+                        <UserCheck className='size-3.5' />
+                        Quick: Forgot card
                       </Button>
                       <Button variant='outline' size='sm' asChild>
                         <Link to='/cards'>
