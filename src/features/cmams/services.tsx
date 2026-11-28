@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import {
   CalendarPlus,
   CheckCircle2,
@@ -66,6 +66,7 @@ function readableServiceError(message: string): string {
 }
 
 export function ServicesPage() {
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -507,6 +508,64 @@ export function ServicesPage() {
                           >
                             Open check-in
                           </Button>
+                          {!openService &&
+                            now >= Date.parse(service.checkin_opens_at) &&
+                            now <= Date.parse(service.checkin_closes_at) && (
+                              <Button
+                                size='sm'
+                                variant='secondary'
+                                disabled={mutation.isPending}
+                                onClick={() => {
+                                  setMessage('')
+                                  void mutation
+                                    .mutateAsync({
+                                      path: `/api/v1/services/${service.id}/open`,
+                                      body: {},
+                                    })
+                                    .then(() => navigate({ to: '/scan' }))
+                                    .catch(() => {})
+                                }}
+                              >
+                                <ScanLine className='size-3.5' />
+                                Open &amp; scan
+                              </Button>
+                            )}
+                          {!openService &&
+                            now > Date.parse(service.checkin_closes_at) && (
+                              <Button
+                                size='sm'
+                                variant='secondary'
+                                disabled={mutation.isPending}
+                                onClick={() => {
+                                  setMessage('')
+                                  const extendedClose = new Date(
+                                    Date.now() + 2 * 60 * 60 * 1000
+                                  ).toISOString()
+                                  void mutation
+                                    .mutateAsync({
+                                      path: `/api/v1/services/${service.id}`,
+                                      method: 'PATCH',
+                                      body: {
+                                        name: service.name,
+                                        category: service.category,
+                                        scheduledStartAt:
+                                          service.scheduled_start_at,
+                                        opensAt: service.checkin_opens_at,
+                                        closesAt: extendedClose,
+                                      },
+                                    })
+                                    .then(() =>
+                                      mutation.mutateAsync({
+                                        path: `/api/v1/services/${service.id}/open`,
+                                        body: {},
+                                      })
+                                    )
+                                    .catch(() => {})
+                                }}
+                              >
+                                Extend +2h &amp; open
+                              </Button>
+                            )}
                         </div>
                         {now < Date.parse(service.checkin_opens_at) && (
                           <p className='text-xs text-muted-foreground sm:text-right'>

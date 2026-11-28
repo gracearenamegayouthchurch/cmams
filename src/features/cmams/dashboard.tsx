@@ -1,11 +1,12 @@
-import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { CalendarDays, ScanLine } from 'lucide-react'
-import { api } from '@/lib/cmams-api'
+import { api, getSession } from '@/lib/cmams-api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
   formatDateTime,
   formatServiceStatus,
@@ -60,15 +61,41 @@ function buildDashboardSeries(
 }
 
 export function DashboardPage() {
+  const queryClient = useQueryClient()
+  const session = useQuery({
+    queryKey: ['session', 'dashboard'],
+    queryFn: getSession,
+    staleTime: 60_000,
+  })
+  const canManageServices =
+    session.data?.staff?.role === 'ADMIN' ||
+    session.data?.staff?.role === 'SERVICE_SUPERVISOR'
   const services = useQuery({
     queryKey: ['services'],
     queryFn: () => api<{ services: Service[] }>('/api/v1/services'),
   })
   const [selected, setSelected] = useState('')
+  const [closeOpen, setCloseOpen] = useState(false)
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const serviceMutation = useMutation({
+    mutationFn: (path: string) => api(path, { method: 'POST', body: '{}' }),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['services'] }),
+        queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+      ])
+    },
+  })
+  const openService = services.data?.services.find(
+    (item) => item.status === 'CHECKIN_OPEN'
+  )
   const serviceId =
     selected ||
-    services.data?.services.find((item) => item.status === 'CHECKIN_OPEN')
-      ?.id ||
+    openService?.id ||
     services.data?.services[0]?.id ||
     ''
   const selectedService = services.data?.services.find(
@@ -227,9 +254,48 @@ export function DashboardPage() {
                         · Auto-updating
                       </span>
                     )}
+                    {canManageServices &&
+                      selectedService.status === 'SCHEDULED' &&
+                      !openService &&
+                      now >= Date.parse(selectedService.checkin_opens_at) &&
+                      now <= Date.parse(selectedService.checkin_closes_at) && (
+                        <Button
+                          type='button'
+                          size='sm'
+                          disabled={serviceMutation.isPending}
+                          onClick={() =>
+                            void serviceMutation
+                              .mutateAsync(
+                                `/api/v1/services/${selectedService.id}/open`
+                              )
+                              .catch(() => {})
+                          }
+                        >
+                          Open check-in
+                        </Button>
+                      )}
+                    {canManageServices &&
+                      selectedService.status === 'CHECKIN_OPEN' && (
+                        <Button
+                          type='button'
+                          size='sm'
+                          variant='outline'
+                          disabled={serviceMutation.isPending}
+                          onClick={() => setCloseOpen(true)}
+                        >
+                          Close check-in
+                        </Button>
+                      )}
                   </div>
                 )}
               </div>
+              {serviceMutation.error && (
+                <p role='alert' className='text-sm text-destructive'>
+                  {serviceMutation.error instanceof Error
+                    ? serviceMutation.error.message
+                    : 'Could not update service status.'}
+                </p>
+              )}
 
               <QueryState
                 loading={summary.isPending}
@@ -285,6 +351,25 @@ export function DashboardPage() {
             </>
           )}
         </div>
+      )}
+      {selectedService && (
+        <ConfirmDialog
+          open={closeOpen}
+          onOpenChange={(open) => {
+            if (!open && !serviceMutation.isPending) setCloseOpen(false)
+          }}
+          title={`Close check-in for ${selectedService.name}?`}
+          desc='Check-in will stop immediately and eligible-member turnout will be locked. This cannot be undone.'
+          confirmText='Close check-in now'
+          destructive
+          isLoading={serviceMutation.isPending}
+          handleConfirm={() => {
+            void serviceMutation
+              .mutateAsync(`/api/v1/services/${selectedService.id}/close`)
+              .catch(() => {})
+              .finally(() => setCloseOpen(false))
+          }}
+        />
       )}
     </ChurchPage>
   )

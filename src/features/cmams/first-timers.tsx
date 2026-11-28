@@ -53,6 +53,7 @@ import {
   stageBadgeClass,
 } from './format'
 import { ChurchPage } from './pages'
+import { ProfileSheetActions } from './profile-sheet-actions'
 import { QueryState } from './query-state'
 import { regionLabel } from './regions'
 import {
@@ -677,6 +678,11 @@ export function FirstTimersPage() {
               </SheetHeader>
 
               <div className='space-y-5 p-4'>
+                <ProfileSheetActions
+                  personId={selectedPerson.id}
+                  memberCode={selectedPerson.member_code}
+                  fullName={fullName(selectedPerson)}
+                />
                 <div className='rounded-xl border bg-muted/30 p-3.5'>
                   <div className='flex items-center justify-between text-xs font-medium'>
                     <span>Membership path (2 services required)</span>

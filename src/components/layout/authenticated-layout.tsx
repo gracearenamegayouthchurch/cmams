@@ -5,6 +5,7 @@ import { LayoutProvider } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { AppSidebar } from '@/components/layout/app-sidebar'
+import { MobileBottomNav } from '@/components/layout/mobile-bottom-nav'
 import { SkipToMain } from '@/components/skip-to-main'
 import { visibleNavigation } from '@/features/cmams/access'
 
@@ -30,6 +31,7 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
           >
             {children ?? <Outlet />}
           </SidebarInset>
+          <MobileBottomNav role={staff.role} />
         </SidebarProvider>
       </LayoutProvider>
     </SearchProvider>

@@ -574,9 +574,15 @@ function CardPreviewModal({
   )
 }
 
+function readInitialCardQuery() {
+  if (typeof window === 'undefined') return ''
+  return new URLSearchParams(window.location.search).get('q')?.trim() ?? ''
+}
+
 export function CardsPage() {
   const queryClient = useQueryClient()
   const issuedRef = useRef<HTMLDivElement>(null)
+  const [initialQuery] = useState(readInitialCardQuery)
   const [activeTab, setActiveTab] = useState<'active' | 'unissued'>('active')
   const [activeFilter, setActiveFilter] = useState<
     'ALL' | 'MEMBER' | 'FIRST_TIMER' | 'UNSCANNED'
@@ -584,8 +590,8 @@ export function CardsPage() {
   const [unissuedFilter, setUnissuedFilter] = useState<
     'ALL' | 'MEMBER' | 'FIRST_TIMER'
   >('ALL')
-  const [personSearch, setPersonSearch] = useState('')
-  const [search, setSearch] = useState('')
+  const [personSearch, setPersonSearch] = useState(initialQuery)
+  const [search, setSearch] = useState(initialQuery)
   const [unissuedSearch, setUnissuedSearch] = useState('')
   const [issued, setIssued] = useState<IssuedCard | null>(null)
   const [issuingPersonId, setIssuingPersonId] = useState<string | null>(null)

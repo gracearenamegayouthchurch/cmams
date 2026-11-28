@@ -38,6 +38,7 @@ import {
   stageBadgeClass,
 } from './format'
 import { ChurchPage } from './pages'
+import { ProfileSheetActions } from './profile-sheet-actions'
 import { QueryState } from './query-state'
 import {
   type PaginatedPeople,
@@ -336,6 +337,11 @@ export function DirectoryPage() {
               </SheetHeader>
 
               <div className='space-y-5 p-4 pt-2'>
+                <ProfileSheetActions
+                  personId={detailPerson.id}
+                  memberCode={detailPerson.member_code}
+                  fullName={`${detailPerson.first_name} ${detailPerson.last_name}`}
+                />
                 <div className='grid grid-cols-2 gap-3'>
                   <div className='rounded-xl border bg-muted/30 p-3'>
                     <p className='text-xs text-muted-foreground'>

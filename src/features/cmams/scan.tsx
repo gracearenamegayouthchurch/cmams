@@ -901,20 +901,22 @@ export function ScanPage() {
                   ) : (
                     <div className='space-y-2'>
                       {memberResults.data.people.map((person) => (
-                        <button
+                        <div
                           key={person.id}
-                          type='button'
-                          aria-pressed={selectedMember?.id === person.id}
-                          onClick={() => {
-                            setSelectedMember(person)
-                            setStatus(null)
-                            requestAnimationFrame(() =>
-                              manualReasonRef.current?.focus()
-                            )
-                          }}
-                          className='block w-full rounded-lg border p-3 text-left text-sm transition-colors hover:bg-muted/40 aria-pressed:border-primary aria-pressed:bg-muted/30'
+                          className='flex items-center justify-between gap-2 rounded-lg border p-2.5 text-sm transition-colors hover:bg-muted/40'
                         >
-                          <div className='flex flex-wrap items-center justify-between gap-2'>
+                          <button
+                            type='button'
+                            aria-pressed={selectedMember?.id === person.id}
+                            onClick={() => {
+                              setSelectedMember(person)
+                              setStatus(null)
+                              requestAnimationFrame(() =>
+                                manualReasonRef.current?.focus()
+                              )
+                            }}
+                            className='min-w-0 flex-1 rounded px-1 py-0.5 text-left aria-pressed:font-medium'
+                          >
                             <div className='flex flex-wrap items-center gap-2'>
                               <span className='font-semibold'>
                                 {person.first_name} {person.last_name}
@@ -922,22 +924,43 @@ export function ScanPage() {
                               <span className='font-mono text-xs text-muted-foreground'>
                                 {person.member_code}
                               </span>
+                              {person.lifecycle_stage && (
+                                <Badge
+                                  variant='outline'
+                                  className={stageBadgeClass(
+                                    person.lifecycle_stage
+                                  )}
+                                >
+                                  {formatStage(person.lifecycle_stage)}
+                                </Badge>
+                              )}
                             </div>
-                            {person.lifecycle_stage && (
-                              <Badge
-                                variant='outline'
-                                className={stageBadgeClass(
-                                  person.lifecycle_stage
-                                )}
-                              >
-                                {formatStage(person.lifecycle_stage)}
-                              </Badge>
-                            )}
-                          </div>
-                          <span className='mt-0.5 block text-xs text-muted-foreground'>
-                            Phone: {person.phone ?? 'Not provided'}
-                          </span>
-                        </button>
+                            <span className='mt-0.5 block text-xs text-muted-foreground'>
+                              Phone: {person.phone ?? 'Not provided'}
+                            </span>
+                          </button>
+                          <Button
+                            type='button'
+                            size='sm'
+                            variant='secondary'
+                            disabled={!activeId || busy}
+                            onClick={() =>
+                              void performManualCheckin(
+                                {
+                                  id: person.id,
+                                  full_name: `${person.first_name} ${person.last_name}`,
+                                  member_code: person.member_code,
+                                },
+                                'Forgot QR card',
+                                'Manual lookup',
+                                { clearSelection: true }
+                              )
+                            }
+                          >
+                            <UserCheck className='size-3.5' />
+                            Quick check-in
+                          </Button>
+                        </div>
                       ))}
                     </div>
                   ))}

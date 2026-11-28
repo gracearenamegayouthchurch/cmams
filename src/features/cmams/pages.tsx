@@ -51,7 +51,7 @@ export function ChurchPage({
           </Button>
         </div>
       </Header>
-      <Main className='px-4 py-6 sm:px-6 lg:px-8'>
+      <Main className='px-4 pt-6 pb-20 sm:px-6 md:pb-6 lg:px-8'>
         <div className='mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-border/60 pb-5'>
           <div className='space-y-1'>
             <h1 className='text-2xl font-semibold tracking-tight sm:text-3xl'>
