@@ -577,3 +577,226 @@ export async function listFirstTimers(
     totalPages: Math.max(1, Math.ceil(total / pageSize)),
   }
 }
+
+const personUpdateSchema = z
+  .object({
+    firstName: z.string().trim().min(1).max(100),
+    middleName: z.string().trim().max(100).nullable().optional(),
+    lastName: z.string().trim().min(1).max(100),
+    email: z
+      .union([
+        z.string().trim().toLowerCase().pipe(z.email().max(254)),
+        z.literal(''),
+        z.null(),
+      ])
+      .optional(),
+    phone: z
+      .union([
+        z
+          .string()
+          .trim()
+          .transform((value) => (value ? normalizePhone(value) : ''))
+          .refine((val) => val === '' || /^\+[1-9]\d{7,14}$/.test(val), {
+            message: 'Enter a valid phone number with country code',
+          }),
+        z.null(),
+      ])
+      .optional(),
+    region: compoundRegion.nullable().optional(),
+    compoundName: z.string().trim().max(100).nullable().optional(),
+    room: z.string().trim().max(100).nullable().optional(),
+    departmentId: z.uuid().nullable().optional(),
+    cellId: z.uuid().nullable().optional(),
+    birthMonth: z.number().int().min(1).max(12).nullable().optional(),
+    birthDay: z.number().int().min(1).max(31).nullable().optional(),
+    birthYear: z
+      .number()
+      .int()
+      .min(1900)
+      .max(new Date().getFullYear())
+      .nullable()
+      .optional(),
+    academicLevel: z.string().trim().max(50).nullable().optional(),
+    lifecycleStage: z.enum([
+      'FIRST_TIMER',
+      'RETURNING_VISITOR',
+      'REGULAR_ATTENDEE',
+      'MEMBER',
+      'INACTIVE',
+      'ARCHIVED',
+    ]),
+  })
+  .refine(
+    (data) =>
+      data.region !== 'HOSTEL' ||
+      !data.compoundName?.trim() ||
+      isValidHostelName(data.compoundName),
+    {
+      path: ['compoundName'],
+      message: 'Choose a listed boys or girls hostel and building',
+    }
+  )
+
+export async function getPersonDetail(
+  db: Pick<pg.Pool, 'query'>,
+  personId: string
+) {
+  const result = await db.query(
+    `SELECT
+       p.id, p.member_code, p.first_name, p.middle_name, p.last_name,
+       p.phone_e164, p.email, p.lifecycle_stage, p.registered_at,
+       p.room, p.birth_month, p.birth_day, p.birth_year, p.academic_level,
+       cp.name AS compound_name, cp.region AS compound_region,
+       pd.department_id, d.name AS department_name,
+       cm.cell_id, c.name AS cell_name
+     FROM people p
+     LEFT JOIN compounds cp ON cp.id = p.compound_id
+     LEFT JOIN person_departments pd ON pd.person_id = p.id AND pd.valid_to IS NULL
+     LEFT JOIN departments d ON d.id = pd.department_id AND d.is_active = true
+     LEFT JOIN cell_memberships cm ON cm.person_id = p.id AND cm.valid_to IS NULL
+     LEFT JOIN cells c ON c.id = cm.cell_id AND c.is_active = true
+     WHERE p.id = $1 AND p.deleted_at IS NULL
+     LIMIT 1`,
+    [personId]
+  )
+  const row = result.rows[0] as
+    | (Record<string, unknown> & { phone_e164: string | null })
+    | undefined
+  if (!row) return null
+  return {
+    ...row,
+    phone: maskPhone(row.phone_e164),
+  }
+}
+
+export async function updatePersonProfile(
+  db: Db,
+  personId: string,
+  input: unknown,
+  staffId: string
+) {
+  const data = personUpdateSchema.parse(input)
+  const client = await db.connect()
+  try {
+    await client.query('BEGIN')
+    const existing = (
+      await client.query(
+        'SELECT id, lifecycle_stage, compound_id FROM people WHERE id=$1 AND deleted_at IS NULL FOR UPDATE',
+        [personId]
+      )
+    ).rows[0] as
+      | { id: string; lifecycle_stage: string; compound_id: string | null }
+      | undefined
+    if (!existing) throw new Error('Member not found')
+
+    let compoundId: string | null = existing.compound_id
+    if (data.compoundName?.trim() && data.region) {
+      compoundId = await resolveCompound(
+        client,
+        { name: data.compoundName.trim(), region: data.region },
+        staffId
+      )
+    } else if (data.compoundName === '' || data.compoundName === null) {
+      compoundId = null
+    }
+
+    if (data.departmentId) {
+      const dept = await client.query(
+        'SELECT id FROM departments WHERE id=$1 AND is_active=true FOR SHARE',
+        [data.departmentId]
+      )
+      if (!dept.rows.length) throw new InvalidCatalogSelection()
+    }
+    if (data.cellId) {
+      const cell = await client.query(
+        'SELECT id FROM cells WHERE id=$1 AND is_active=true FOR SHARE',
+        [data.cellId]
+      )
+      if (!cell.rows.length) throw new InvalidCatalogSelection()
+    }
+
+    const cleanEmail = data.email ? data.email.trim().toLowerCase() : null
+    const cleanPhone = data.phone ? data.phone : null
+
+    await client.query(
+      `UPDATE people
+       SET first_name = $1,
+           middle_name = $2,
+           last_name = $3,
+           email = $4,
+           phone_e164 = $5,
+           compound_id = $6,
+           room = $7,
+           birth_month = $8,
+           birth_day = $9,
+           birth_year = $10,
+           academic_level = $11,
+           lifecycle_stage = $12,
+           updated_at = now()
+       WHERE id = $13`,
+      [
+        data.firstName,
+        data.middleName?.trim() || null,
+        data.lastName,
+        cleanEmail,
+        cleanPhone,
+        compoundId,
+        data.room?.trim() || null,
+        data.birthMonth ?? null,
+        data.birthDay ?? null,
+        data.birthYear ?? null,
+        data.academicLevel?.trim() || null,
+        data.lifecycleStage,
+        personId,
+      ]
+    )
+
+    if (data.departmentId !== undefined) {
+      await client.query(
+        'UPDATE person_departments SET valid_to = now() WHERE person_id = $1 AND valid_to IS NULL',
+        [personId]
+      )
+      if (data.departmentId) {
+        await client.query(
+          'INSERT INTO person_departments(person_id, department_id, assigned_by_staff_id) VALUES ($1, $2, $3)',
+          [personId, data.departmentId, staffId]
+        )
+      }
+    }
+
+    if (data.cellId !== undefined) {
+      await client.query(
+        'UPDATE cell_memberships SET valid_to = clock_timestamp() WHERE person_id = $1 AND valid_to IS NULL',
+        [personId]
+      )
+      if (data.cellId) {
+        await client.query(
+          'INSERT INTO cell_memberships(cell_id, person_id, assigned_by_staff_id) VALUES ($1, $2, $3)',
+          [data.cellId, personId, staffId]
+        )
+      }
+    }
+
+    if (existing.lifecycle_stage !== data.lifecycleStage) {
+      await client.query(
+        `INSERT INTO person_stage_history(person_id, previous_stage, new_stage, changed_by_staff_id, reason)
+         VALUES($1, $2, $3, $4, 'Updated by administrator')`,
+        [personId, existing.lifecycle_stage, data.lifecycleStage, staffId]
+      )
+    }
+
+    await client.query(
+      `INSERT INTO audit_logs(actor_staff_id, action_type, target_entity, target_id, new_state)
+       VALUES($1, 'PERSON_UPDATED', 'person', $2, jsonb_build_object('stage', $3::text))`,
+      [staffId, personId, data.lifecycleStage]
+    )
+
+    await client.query('COMMIT')
+    return getPersonDetail(client as unknown as Pick<pg.Pool, 'query'>, personId)
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
+}

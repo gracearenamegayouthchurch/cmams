@@ -12,6 +12,7 @@ import {
   ListChecks,
   TrendingUp,
   UsersRound,
+  FileSpreadsheet,
 } from 'lucide-react'
 import { type SidebarData } from '../types'
 
@@ -30,6 +31,7 @@ export const sidebarData: SidebarData = {
         { title: 'Dashboard', url: '/dashboard', icon: LayoutDashboard },
         { title: 'Analytics', url: '/analytics', icon: TrendingUp },
         { title: 'Reports', url: '/reports', icon: ChartNoAxesCombined },
+        { title: 'Sheet Uploads', url: '/sheets', icon: FileSpreadsheet },
       ],
     },
     {

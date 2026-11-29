@@ -14,10 +14,12 @@ import {
   InvalidCatalogSelection,
   findDuplicates,
   getPersonAttendanceHistory,
+  getPersonDetail,
   listFirstTimers,
   listPeoplePaginated,
   registerPerson,
   resolveCompound,
+  updatePersonProfile,
 } from './people.js'
 import { compoundRegion } from './compound-regions.js'
 import { issueCard, revokeCard, listActiveCards, listUnissuedPeople } from './cards.js'
@@ -53,6 +55,12 @@ import {
 import { analyticsReport } from './analytics.js'
 import { getSmsSettings, listWelcomeMessages, processSmsOutbox, refreshDelivery, resendWelcome, sendImmediateWelcome, sendManualWelcome, SmsError, updateSmsSettings } from './sms.js'
 import { fetchDeliveryStatus, sendBulkSms, smsConfigured } from './sms-provider.js'
+import {
+  commitSheetUpload,
+  getSheetRetentionReport,
+  previewSheetUpload,
+  updateRetentionRule,
+} from './sheets.js'
 import { normalizePhone } from './phone.js'
 import { isValidHostelName } from './hostel-locations.js'
 
@@ -801,12 +809,25 @@ export async function handleApi(request: Request): Promise<Response> {
       [/^\/api\/v1\/dashboard(?:\/|$)/, 'dashboard'],
       [/^\/api\/v1\/analytics(?:\/|$)/, 'dashboard'],
       [/^\/api\/v1\/reports(?:\/|$)/, 'export'],
+      [/^\/api\/v1\/sheets(?:\/|$)/, method === 'GET' ? 'export' : 'staff'],
       [/^\/api\/v1\/cards(?:\/|$)/, 'cards'],
     ]
     const capability = actions.find(([pattern]) => pattern.test(path))?.[1]
     if (!capability) return json({ error: 'Not found' }, 404)
     if (!allow(staff.role, capability))
       return json({ error: 'Action not permitted' }, 403)
+    if (path === '/api/v1/sheets/retention' && method === 'GET') {
+      return json(await getSheetRetentionReport(getDb()))
+    }
+    if (path === '/api/v1/sheets/preview' && method === 'POST') {
+      return json(await previewSheetUpload(getDb(), await request.json()))
+    }
+    if (path === '/api/v1/sheets/commit' && method === 'POST') {
+      return json(await commitSheetUpload(getDb(), await request.json(), staff.id), 201)
+    }
+    if (path === '/api/v1/sheets/rules' && method === 'PUT') {
+      return json({ rule: await updateRetentionRule(getDb(), await request.json(), staff.id) })
+    }
     if (path === '/api/v1/people' && method === 'GET') {
       const pageParam = url.searchParams.get('page')
       const pageSizeParam = url.searchParams.get('pageSize')
@@ -825,6 +846,22 @@ export async function handleApi(request: Request): Promise<Response> {
           { stage, page, pageSize }
         )
       )
+    }
+    const personMatch = path.match(/^\/api\/v1\/people\/([0-9a-f-]{36})$/i)
+    if (personMatch && method === 'GET') {
+      const person = await getPersonDetail(getDb(), z.uuid().parse(personMatch[1]))
+      if (!person) return json({ error: 'Member not found' }, 404)
+      return json({ person })
+    }
+    if (personMatch && method === 'PATCH') {
+      if (staff.role !== 'ADMIN') return json({ error: 'Action not permitted' }, 403)
+      const person = await updatePersonProfile(
+        getDb(),
+        z.uuid().parse(personMatch[1]),
+        await request.json(),
+        staff.id
+      )
+      return json({ person })
     }
     if (path === '/api/v1/people/duplicates' && method === 'POST') {
       const input = z

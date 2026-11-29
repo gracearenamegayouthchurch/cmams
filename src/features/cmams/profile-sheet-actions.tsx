@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { CheckCircle2, CreditCard, UserCheck } from 'lucide-react'
-import { api } from '@/lib/cmams-api'
+import { CheckCircle2, CreditCard, Pencil, UserCheck } from 'lucide-react'
+import { api, getSession } from '@/lib/cmams-api'
 import { Button } from '@/components/ui/button'
+import { EditMemberDialog } from './edit-member-sheet'
 import { type Service } from './types'
 
 /**
@@ -23,12 +24,19 @@ export function ProfileSheetActions({
 }) {
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
+  const [editOpen, setEditOpen] = useState(false)
   const [rawStatus, setRawStatus] = useState<
     | { personId: string; kind: 'ok'; text: string }
     | { personId: string; kind: 'error'; text: string }
     | null
   >(null)
   const status = rawStatus?.personId === personId ? rawStatus : null
+
+  const session = useQuery({
+    queryKey: ['session'],
+    queryFn: getSession,
+  })
+  const isAdmin = session.data?.staff?.role === 'ADMIN'
 
   const services = useQuery({
     queryKey: ['services'],
@@ -115,7 +123,25 @@ export function ProfileSheetActions({
             Manage card
           </Link>
         </Button>
+        {isAdmin && (
+          <Button
+            type='button'
+            size='sm'
+            variant='outline'
+            onClick={() => setEditOpen(true)}
+          >
+            <Pencil className='size-3.5' />
+            Edit profile
+          </Button>
+        )}
       </div>
+      {isAdmin && (
+        <EditMemberDialog
+          personId={personId}
+          open={editOpen}
+          onOpenChange={setEditOpen}
+        />
+      )}
       {status && (
         <p
           role={status.kind === 'error' ? 'alert' : 'status'}

@@ -10,6 +10,7 @@ describe('CMAMS navigation', () => {
       'Dashboard',
       'Analytics',
       'Reports',
+      'Sheet Uploads',
       'Services',
       'Scan',
       'Registration',

@@ -14,6 +14,7 @@ it('shows the registration desk scan, registration, first-timers, and members', 
     'First-Timers',
     'Members',
     'Reports',
+    'Sheet Uploads',
     'Cells',
   ])
   expect(visibleNavigation('SERVICE_SUPERVISOR')).toContain('Analytics')

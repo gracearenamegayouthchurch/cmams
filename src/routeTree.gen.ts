@@ -19,6 +19,7 @@ import { Route as errors401RouteImport } from './routes/(errors)/401'
 import { Route as authLoginRouteImport } from './routes/(auth)/login'
 import { Route as AuthenticatedStaffIndexRouteImport } from './routes/_authenticated/staff/index'
 import { Route as AuthenticatedSmsIndexRouteImport } from './routes/_authenticated/sms/index'
+import { Route as AuthenticatedSheetsIndexRouteImport } from './routes/_authenticated/sheets/index'
 import { Route as AuthenticatedServicesIndexRouteImport } from './routes/_authenticated/services/index'
 import { Route as AuthenticatedScanIndexRouteImport } from './routes/_authenticated/scan/index'
 import { Route as AuthenticatedReportsIndexRouteImport } from './routes/_authenticated/reports/index'
@@ -83,6 +84,12 @@ const AuthenticatedSmsIndexRoute = AuthenticatedSmsIndexRouteImport.update({
   path: '/sms/',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedSheetsIndexRoute =
+  AuthenticatedSheetsIndexRouteImport.update({
+    id: '/sheets/',
+    path: '/sheets/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedServicesIndexRoute =
   AuthenticatedServicesIndexRouteImport.update({
     id: '/services/',
@@ -186,6 +193,7 @@ export interface FileRoutesByFullPath {
   '/reports/': typeof AuthenticatedReportsIndexRoute
   '/scan/': typeof AuthenticatedScanIndexRoute
   '/services/': typeof AuthenticatedServicesIndexRoute
+  '/sheets/': typeof AuthenticatedSheetsIndexRoute
   '/sms/': typeof AuthenticatedSmsIndexRoute
   '/staff/': typeof AuthenticatedStaffIndexRoute
 }
@@ -211,6 +219,7 @@ export interface FileRoutesByTo {
   '/reports': typeof AuthenticatedReportsIndexRoute
   '/scan': typeof AuthenticatedScanIndexRoute
   '/services': typeof AuthenticatedServicesIndexRoute
+  '/sheets': typeof AuthenticatedSheetsIndexRoute
   '/sms': typeof AuthenticatedSmsIndexRoute
   '/staff': typeof AuthenticatedStaffIndexRoute
 }
@@ -238,6 +247,7 @@ export interface FileRoutesById {
   '/_authenticated/reports/': typeof AuthenticatedReportsIndexRoute
   '/_authenticated/scan/': typeof AuthenticatedScanIndexRoute
   '/_authenticated/services/': typeof AuthenticatedServicesIndexRoute
+  '/_authenticated/sheets/': typeof AuthenticatedSheetsIndexRoute
   '/_authenticated/sms/': typeof AuthenticatedSmsIndexRoute
   '/_authenticated/staff/': typeof AuthenticatedStaffIndexRoute
 }
@@ -265,6 +275,7 @@ export interface FileRouteTypes {
     | '/reports/'
     | '/scan/'
     | '/services/'
+    | '/sheets/'
     | '/sms/'
     | '/staff/'
   fileRoutesByTo: FileRoutesByTo
@@ -290,6 +301,7 @@ export interface FileRouteTypes {
     | '/reports'
     | '/scan'
     | '/services'
+    | '/sheets'
     | '/sms'
     | '/staff'
   id:
@@ -316,6 +328,7 @@ export interface FileRouteTypes {
     | '/_authenticated/reports/'
     | '/_authenticated/scan/'
     | '/_authenticated/services/'
+    | '/_authenticated/sheets/'
     | '/_authenticated/sms/'
     | '/_authenticated/staff/'
   fileRoutesById: FileRoutesById
@@ -400,6 +413,13 @@ declare module '@tanstack/react-router' {
       path: '/sms'
       fullPath: '/sms/'
       preLoaderRoute: typeof AuthenticatedSmsIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/sheets/': {
+      id: '/_authenticated/sheets/'
+      path: '/sheets'
+      fullPath: '/sheets/'
+      preLoaderRoute: typeof AuthenticatedSheetsIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/services/': {
@@ -519,6 +539,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedReportsIndexRoute: typeof AuthenticatedReportsIndexRoute
   AuthenticatedScanIndexRoute: typeof AuthenticatedScanIndexRoute
   AuthenticatedServicesIndexRoute: typeof AuthenticatedServicesIndexRoute
+  AuthenticatedSheetsIndexRoute: typeof AuthenticatedSheetsIndexRoute
   AuthenticatedSmsIndexRoute: typeof AuthenticatedSmsIndexRoute
   AuthenticatedStaffIndexRoute: typeof AuthenticatedStaffIndexRoute
 }
@@ -540,6 +561,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedReportsIndexRoute: AuthenticatedReportsIndexRoute,
   AuthenticatedScanIndexRoute: AuthenticatedScanIndexRoute,
   AuthenticatedServicesIndexRoute: AuthenticatedServicesIndexRoute,
+  AuthenticatedSheetsIndexRoute: AuthenticatedSheetsIndexRoute,
   AuthenticatedSmsIndexRoute: AuthenticatedSmsIndexRoute,
   AuthenticatedStaffIndexRoute: AuthenticatedStaffIndexRoute,
 }
