@@ -64,9 +64,12 @@ type PreviewEntry = {
   warnings: string[]
 }
 
+type SheetType = 'ATTENDANCE' | 'FIRST_TIMER'
+
 type PreviewResponse = {
   serviceDate: string
   filename: string
+  sheetType: SheetType
   summary: {
     total: number
     matched: number
@@ -76,12 +79,23 @@ type PreviewResponse = {
   entries: PreviewEntry[]
 }
 
+type RetentionPerson = {
+  person_id: string | null
+  member_code: string | null
+  display_name: string
+  phone: string | null
+  lifecycle_stage: string | null
+  appearances: number
+  dates: string[]
+}
+
 type RetentionReport = {
   rule: { min_appearances: number; window_days: number | null }
   uploads: Array<{
     id: string
     service_date: string
     filename: string
+    sheet_type: SheetType
     total_rows: number
     matched_count: number
     added_count: number
@@ -89,15 +103,8 @@ type RetentionReport = {
     created_at: string
     uploaded_by_name: string | null
   }>
-  regulars: Array<{
-    person_id: string | null
-    member_code: string | null
-    display_name: string
-    phone: string | null
-    lifecycle_stage: string | null
-    appearances: number
-    dates: string[]
-  }>
+  regulars: RetentionPerson[]
+  oneTimers: RetentionPerson[]
 }
 
 function defaultSundayDate(): string {
@@ -124,8 +131,10 @@ function parseWorkbookRows(buffer: ArrayBuffer): ParsedRow[] {
   const headerIndex = matrix.findIndex((row) =>
     row.some((cell) => String(cell).trim().toLowerCase() === 'name')
   )
-  const startIdx = headerIndex >= 0 ? headerIndex : 0
-  const headers = matrix[startIdx].map((h) => String(h).trim().toLowerCase())
+  const hasHeader = headerIndex >= 0
+  const headers = hasHeader
+    ? matrix[headerIndex].map((h) => String(h).trim().toLowerCase())
+    : []
 
   const col = (keywords: string[], fallback: number) => {
     const idx = headers.findIndex((h) => keywords.some((k) => h.includes(k)))
@@ -140,7 +149,7 @@ function parseWorkbookRows(buffer: ArrayBuffer): ParsedRow[] {
   const levelIdx = col(['level'], 5)
 
   const rows: ParsedRow[] = []
-  for (let i = startIdx + 1; i < matrix.length; i++) {
+  for (let i = hasHeader ? headerIndex + 1 : 0; i < matrix.length; i++) {
     const r = matrix[i]
     const name = String(r[nameIdx] ?? '').trim()
     if (!name) continue
@@ -168,6 +177,7 @@ export function SheetUploadsPage() {
   })
 
   const [serviceDate, setServiceDate] = useState(defaultSundayDate)
+  const [sheetType, setSheetType] = useState<SheetType>('ATTENDANCE')
   const [filename, setFilename] = useState('')
   const [parsedRows, setParsedRows] = useState<ParsedRow[]>([])
   const [preview, setPreview] = useState<PreviewResponse | null>(null)
@@ -225,6 +235,7 @@ export function SheetUploadsPage() {
         body: JSON.stringify({
           serviceDate,
           filename: filename || 'sheet.xlsx',
+          sheetType,
           rows: parsedRows,
         }),
       })
@@ -259,6 +270,7 @@ export function SheetUploadsPage() {
         body: JSON.stringify({
           serviceDate: preview.serviceDate,
           filename: preview.filename,
+          sheetType: preview.sheetType,
           entries: preview.entries.map((e) => ({
             rowNumber: e.rowNumber,
             rawName: e.rawName,
@@ -277,7 +289,7 @@ export function SheetUploadsPage() {
         }),
       })
       setNotice(
-        `Saved ${preview.serviceDate} sheet: ${res.matchedCount} matched existing, ${res.addedCount} added as members, ${res.skippedCount} skipped.`
+        `Saved ${preview.serviceDate} ${preview.sheetType === 'FIRST_TIMER' ? 'first-timers ' : ''}sheet: ${res.matchedCount} matched existing, ${res.addedCount} added as ${preview.sheetType === 'FIRST_TIMER' ? 'first-timers' : 'members'}, ${res.skippedCount} skipped.`
       )
       setPreview(null)
       setParsedRows([])
@@ -365,6 +377,27 @@ export function SheetUploadsPage() {
               </CardHeader>
               <CardContent>
                 <form onSubmit={(e) => void runPreview(e)} className='space-y-4'>
+                  <div className='space-y-1.5'>
+                    <Label>Sheet type</Label>
+                    <div className='flex flex-wrap gap-2'>
+                      <Button
+                        type='button'
+                        size='sm'
+                        variant={sheetType === 'ATTENDANCE' ? 'default' : 'outline'}
+                        onClick={() => setSheetType('ATTENDANCE')}
+                      >
+                        Sunday attendance
+                      </Button>
+                      <Button
+                        type='button'
+                        size='sm'
+                        variant={sheetType === 'FIRST_TIMER' ? 'default' : 'outline'}
+                        onClick={() => setSheetType('FIRST_TIMER')}
+                      >
+                        First-timers sheet
+                      </Button>
+                    </div>
+                  </div>
                   <div className='grid gap-3 sm:grid-cols-2'>
                     <div className='space-y-1'>
                       <Label htmlFor='sheet-date'>Service date</Label>
@@ -447,8 +480,13 @@ export function SheetUploadsPage() {
         {preview && (
           <Card className='border-sky-500/40'>
             <CardHeader>
-              <CardTitle>
-                Preview for {preview.serviceDate} ({preview.filename})
+              <CardTitle className='flex flex-wrap items-center gap-2'>
+                <span>
+                  Preview for {preview.serviceDate} ({preview.filename})
+                </span>
+                <Badge variant={preview.sheetType === 'FIRST_TIMER' ? 'default' : 'secondary'}>
+                  {preview.sheetType === 'FIRST_TIMER' ? 'First-timers' : 'Attendance'}
+                </Badge>
               </CardTitle>
               <CardDescription>
                 {preview.summary.matched} already in database ·{' '}
@@ -526,7 +564,8 @@ export function SheetUploadsPage() {
                   disabled={busy}
                   onClick={() => void confirmUpload()}
                 >
-                  Confirm & save sheet ({selectedNewRows.size} new members)
+                  Confirm & save sheet ({selectedNewRows.size} new{' '}
+                  {preview.sheetType === 'FIRST_TIMER' ? 'first-timers' : 'members'})
                 </Button>
                 <Button
                   type='button'
@@ -605,6 +644,58 @@ export function SheetUploadsPage() {
           </CardContent>
         </Card>
 
+        {report.data && report.data.oneTimers.length > 0 && (
+          <Card>
+            <CardHeader>
+              <CardTitle className='flex items-center gap-2'>
+                <Users className='size-4' />
+                Came once ({report.data.oneTimers.length})
+              </CardTitle>
+              <CardDescription>
+                People who appeared on fewer than{' '}
+                <strong>{report.data.rule.min_appearances}</strong> uploaded
+                sheet dates (follow-up candidates).
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className='max-h-96 overflow-auto rounded-lg border'>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Name</TableHead>
+                      <TableHead>Code</TableHead>
+                      <TableHead>Phone</TableHead>
+                      <TableHead>Sheets attended</TableHead>
+                      <TableHead>Dates</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {report.data.oneTimers.map((item, idx) => (
+                      <TableRow key={item.person_id ?? `${item.display_name}-once-${idx}`}>
+                        <TableCell className='font-medium'>
+                          {item.display_name}
+                        </TableCell>
+                        <TableCell className='font-mono text-xs'>
+                          {item.member_code ?? 'Unadded'}
+                        </TableCell>
+                        <TableCell className='font-mono text-xs'>
+                          {item.phone ?? '—'}
+                        </TableCell>
+                        <TableCell className='tabular-nums'>
+                          <Badge variant='outline'>{item.appearances}</Badge>
+                        </TableCell>
+                        <TableCell className='text-xs text-muted-foreground'>
+                          {item.dates.join(', ')}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
         {report.data && report.data.uploads.length > 0 && (
           <Card>
             <CardHeader>
@@ -619,7 +710,9 @@ export function SheetUploadsPage() {
                   <TableHeader>
                     <TableRow>
                       <TableHead>Service date</TableHead>
+                      <TableHead>Type</TableHead>
                       <TableHead>File</TableHead>
+                      <TableHead>Total</TableHead>
                       <TableHead>Matched</TableHead>
                       <TableHead>Added</TableHead>
                       <TableHead>Skipped</TableHead>
@@ -631,9 +724,15 @@ export function SheetUploadsPage() {
                         <TableCell className='font-medium'>
                           {u.service_date}
                         </TableCell>
+                        <TableCell>
+                          <Badge variant={u.sheet_type === 'FIRST_TIMER' ? 'default' : 'secondary'}>
+                            {u.sheet_type === 'FIRST_TIMER' ? 'First-timers' : 'Attendance'}
+                          </Badge>
+                        </TableCell>
                         <TableCell className='text-xs text-muted-foreground'>
                           {u.filename}
                         </TableCell>
+                        <TableCell className='tabular-nums'>{u.total_rows}</TableCell>
                         <TableCell className='tabular-nums'>{u.matched_count}</TableCell>
                         <TableCell className='tabular-nums'>{u.added_count}</TableCell>
                         <TableCell className='tabular-nums'>{u.skipped_count}</TableCell>

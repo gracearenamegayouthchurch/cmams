@@ -5,11 +5,13 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Pencil,
   Phone,
   Search,
   X,
 } from 'lucide-react'
-import { api } from '@/lib/cmams-api'
+import { api, getSession } from '@/lib/cmams-api'
+import { EditMemberDialog } from './edit-member-sheet'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -63,6 +65,10 @@ export function DirectoryPage() {
   const [stage, setStage] = useState('')
   const [page, setPage] = useState(1)
   const [selectedPerson, setSelectedPerson] = useState<Person | null>(null)
+  const [editingPersonId, setEditingPersonId] = useState<string | null>(null)
+
+  const session = useQuery({ queryKey: ['session'], queryFn: getSession })
+  const isAdmin = session.data?.staff?.role === 'ADMIN'
 
   const directory = useQuery({
     queryKey: ['people', debouncedSearch, stage, page],
@@ -233,18 +239,34 @@ export function DirectoryPage() {
                           : 'Never'}
                       </TableCell>
                       <TableCell className='text-right'>
-                        <Button
-                          type='button'
-                          variant='ghost'
-                          size='sm'
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            setSelectedPerson(person)
-                          }}
-                        >
-                          View history
-                          <ChevronRight className='size-4' />
-                        </Button>
+                        <div className='inline-flex items-center gap-1'>
+                          {isAdmin && (
+                            <Button
+                              type='button'
+                              variant='ghost'
+                              size='sm'
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                setEditingPersonId(person.id)
+                              }}
+                            >
+                              <Pencil className='size-3.5' />
+                              Edit
+                            </Button>
+                          )}
+                          <Button
+                            type='button'
+                            variant='ghost'
+                            size='sm'
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              setSelectedPerson(person)
+                            }}
+                          >
+                            View history
+                            <ChevronRight className='size-4' />
+                          </Button>
+                        </div>
                       </TableCell>
                     </TableRow>
                   )
@@ -429,6 +451,16 @@ export function DirectoryPage() {
           )}
         </SheetContent>
       </Sheet>
+
+      {editingPersonId && (
+        <EditMemberDialog
+          personId={editingPersonId}
+          open={true}
+          onOpenChange={(open) => {
+            if (!open) setEditingPersonId(null)
+          }}
+        />
+      )}
     </ChurchPage>
   )
 }

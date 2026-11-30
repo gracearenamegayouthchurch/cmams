@@ -11,27 +11,23 @@ it('normalizes common academic level formats and returns null for unknown values
 
 it('skips rows with missing phone, matches existing by phone, and flags unrecognised departments/levels', async () => {
   const db = {
-    query: async (sql: string, args?: unknown[]) => {
+    query: async (sql: string) => {
       if (sql.includes('FROM departments')) {
         return { rows: [{ id: 'dept-1', name: 'Choir' }] }
       }
-      if (sql.includes('WHERE phone_e164 = $1')) {
-        if (args?.[0] === '+2347071277366') {
-          return {
-            rows: [
-              {
-                id: 'person-1',
-                member_code: 'CM-1001',
-                full_name: 'Praise Adeyi',
-                lifecycle_stage: 'MEMBER',
-              },
-            ],
-          }
+      if (sql.includes('FROM people')) {
+        return {
+          rows: [
+            {
+              id: 'person-1',
+              member_code: 'CM-1001',
+              full_name: 'Praise Adeyi',
+              phone_e164: '+2347071277366',
+              full_name_normalized: 'praise adeyi',
+              lifecycle_stage: 'MEMBER',
+            },
+          ],
         }
-        return { rows: [] }
-      }
-      if (sql.includes('WHERE full_name_normalized = $1')) {
-        return { rows: [] }
       }
       return { rows: [] }
     },

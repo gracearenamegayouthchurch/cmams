@@ -63,9 +63,12 @@ const rowInputSchema = z.object({
   academicLevel: z.string().trim().max(50).optional().default(''),
 })
 
+const sheetTypeSchema = z.enum(['ATTENDANCE', 'FIRST_TIMER']).optional().default('ATTENDANCE')
+
 const previewSchema = z.object({
   serviceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   filename: z.string().trim().min(1).max(255),
+  sheetType: sheetTypeSchema,
   rows: z.array(rowInputSchema).min(1).max(2000),
 })
 
@@ -92,14 +95,44 @@ export type PreviewEntry = {
 
 export async function previewSheetUpload(db: Db, input: unknown) {
   const data = previewSchema.parse(input)
-  const depts = (
-    await db.query<{ id: string; name: string }>(
+  const [deptsRes, peopleRes] = await Promise.all([
+    db.query<{ id: string; name: string }>(
       'SELECT id, name FROM departments WHERE is_active = true'
-    )
-  ).rows
+    ),
+    db.query<{
+      id: string
+      member_code: string
+      full_name: string
+      phone_e164: string | null
+      full_name_normalized: string | null
+      lifecycle_stage: string
+    }>(
+      `SELECT id, member_code, (first_name || ' ' || last_name) AS full_name,
+              phone_e164, full_name_normalized, lifecycle_stage
+       FROM people
+       WHERE deleted_at IS NULL AND lifecycle_stage NOT IN ('ARCHIVED','INACTIVE')`
+    ),
+  ])
+
   const deptByName = new Map(
-    depts.map((d) => [d.name.trim().toLowerCase(), d])
+    deptsRes.rows.map((d) => [d.name.trim().toLowerCase(), d])
   )
+  const personByPhone = new Map<string, NonNullable<PreviewEntry['matchedPerson']>>()
+  const personByName = new Map<string, NonNullable<PreviewEntry['matchedPerson']>>()
+  for (const p of peopleRes.rows) {
+    const personRef = {
+      id: p.id,
+      member_code: p.member_code,
+      full_name: p.full_name,
+      lifecycle_stage: p.lifecycle_stage,
+    }
+    if (p.phone_e164 && !personByPhone.has(p.phone_e164)) {
+      personByPhone.set(p.phone_e164, personRef)
+    }
+    if (p.full_name_normalized && !personByName.has(p.full_name_normalized)) {
+      personByName.set(p.full_name_normalized, personRef)
+    }
+  }
 
   const seenPhones = new Set<string>()
   const entries: PreviewEntry[] = []
@@ -196,41 +229,10 @@ export async function previewSheetUpload(db: Db, input: unknown) {
     const normalizedPhone = candidatePhone
 
     // Match existing person: 1) phone first, 2) exact normalized name fallback
-    let matchedPerson: PreviewEntry['matchedPerson'] = null
-    const byPhone = (
-      await db.query<{
-        id: string
-        member_code: string
-        full_name: string
-        lifecycle_stage: string
-      }>(
-        `SELECT id, member_code, (first_name || ' ' || last_name) AS full_name, lifecycle_stage
-         FROM people
-         WHERE phone_e164 = $1 AND deleted_at IS NULL AND lifecycle_stage NOT IN ('ARCHIVED','INACTIVE')
-         LIMIT 1`,
-        [normalizedPhone]
-      )
-    ).rows[0]
-
-    if (byPhone) {
-      matchedPerson = byPhone
-    } else {
-      const byName = (
-        await db.query<{
-          id: string
-          member_code: string
-          full_name: string
-          lifecycle_stage: string
-        }>(
-          `SELECT id, member_code, (first_name || ' ' || last_name) AS full_name, lifecycle_stage
-           FROM people
-           WHERE full_name_normalized = $1 AND deleted_at IS NULL AND lifecycle_stage NOT IN ('ARCHIVED','INACTIVE')
-           LIMIT 1`,
-          [normalizedName]
-        )
-      ).rows[0]
-      if (byName) matchedPerson = byName
-    }
+    const matchedPerson: PreviewEntry['matchedPerson'] =
+      personByPhone.get(normalizedPhone) ??
+      personByName.get(normalizedName) ??
+      null
 
     entries.push({
       rowNumber: row.rowNumber,
@@ -252,6 +254,7 @@ export async function previewSheetUpload(db: Db, input: unknown) {
   return {
     serviceDate: data.serviceDate,
     filename: data.filename,
+    sheetType: data.sheetType,
     summary: {
       total: entries.length,
       matched: entries.filter((e) => e.status === 'MATCHED_EXISTING').length,
@@ -280,6 +283,7 @@ const commitEntrySchema = z.object({
 const commitSchema = z.object({
   serviceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   filename: z.string().trim().min(1).max(255),
+  sheetType: sheetTypeSchema,
   entries: z.array(commitEntrySchema).min(1).max(2000),
   addNewRowNumbers: z.array(z.number().int()).optional().default([]),
 })
@@ -291,16 +295,32 @@ export async function commitSheetUpload(
 ) {
   const data = commitSchema.parse(input)
   const addSet = new Set(data.addNewRowNumbers)
+  const targetStage = data.sheetType === 'FIRST_TIMER' ? 'FIRST_TIMER' : 'MEMBER'
   const client = await db.connect()
 
   try {
     await client.query('BEGIN')
+    const [compoundsRes, existingPhonesRes] = await Promise.all([
+      client.query<{ id: string; normalized_name: string }>(
+        'SELECT id, normalized_name FROM compounds WHERE is_active = true'
+      ),
+      client.query<{ id: string; phone_e164: string }>(
+        'SELECT id, phone_e164 FROM people WHERE deleted_at IS NULL AND phone_e164 IS NOT NULL'
+      ),
+    ])
+    const compoundByNorm = new Map(
+      compoundsRes.rows.map((c) => [c.normalized_name, c.id])
+    )
+    const existingByPhoneMap = new Map(
+      existingPhonesRes.rows.map((p) => [p.phone_e164, p.id])
+    )
+
     const uploadRow = (
       await client.query<{ id: string }>(
-        `INSERT INTO sheet_uploads (service_date, filename, uploaded_by_staff_id, total_rows)
-         VALUES ($1::date, $2, $3, $4)
+        `INSERT INTO sheet_uploads (service_date, filename, sheet_type, uploaded_by_staff_id, total_rows)
+         VALUES ($1::date, $2, $3, $4, $5)
          RETURNING id`,
-        [data.serviceDate, data.filename, staffId, data.entries.length]
+        [data.serviceDate, data.filename, data.sheetType, staffId, data.entries.length]
       )
     ).rows[0]
 
@@ -308,138 +328,248 @@ export async function commitSheetUpload(
     let addedCount = 0
     let skippedCount = 0
 
+    type EntryRow = {
+      personId: string | null
+      rawName: string
+      normalizedName: string
+      phone: string | null
+      compoundName: string | null
+      room: string | null
+      departmentName: string | null
+      academicLevel: string | null
+      matchStatus: 'MATCHED_EXISTING' | 'ADDED_NEW' | 'SUGGESTED_NEW' | 'SKIPPED_NO_PHONE'
+      warning: string | null
+    }
+    const entryRows: EntryRow[] = []
+    const matchedUpdates: Array<{
+      id: string
+      compoundId: string | null
+      room: string | null
+      academicLevel: string | null
+    }> = []
+    const pendingNew: Array<{
+      entry: z.infer<typeof commitEntrySchema>
+      firstName: string
+      middleName: string | null
+      lastName: string
+      compoundId: string | null
+    }> = []
+
     for (const entry of data.entries) {
+      const warning = entry.warnings.join('; ') || null
+
       if (entry.status === 'SKIPPED_NO_PHONE') {
         skippedCount++
-        await client.query(
-          `INSERT INTO sheet_upload_entries (
-             upload_id, person_id, raw_name, normalized_name, phone_e164,
-             compound_name, room, department_name, academic_level, match_status, warning
-           ) VALUES ($1, NULL, $2, $3, NULL, $4, $5, $6, $7, 'SKIPPED_NO_PHONE', $8)`,
-          [
-            uploadRow.id,
-            entry.rawName,
-            entry.normalizedName,
-            entry.compoundName,
-            entry.room,
-            entry.departmentName,
-            entry.academicLevel,
-            entry.warnings.join('; ') || null,
-          ]
-        )
+        entryRows.push({
+          personId: null,
+          rawName: entry.rawName,
+          normalizedName: entry.normalizedName,
+          phone: null,
+          compoundName: entry.compoundName,
+          room: entry.room,
+          departmentName: entry.departmentName,
+          academicLevel: entry.academicLevel,
+          matchStatus: 'SKIPPED_NO_PHONE',
+          warning,
+        })
         continue
       }
 
       if (entry.status === 'MATCHED_EXISTING' && entry.matchedPersonId) {
+        const compoundId = entry.compoundName?.trim()
+          ? (compoundByNorm.get(normalizeCompoundName(entry.compoundName)) ?? null)
+          : null
+        if (compoundId || entry.room || entry.academicLevel) {
+          matchedUpdates.push({
+            id: entry.matchedPersonId,
+            compoundId,
+            room: entry.room,
+            academicLevel: entry.academicLevel,
+          })
+        }
         matchedCount++
-        await client.query(
-          `INSERT INTO sheet_upload_entries (
-             upload_id, person_id, raw_name, normalized_name, phone_e164,
-             compound_name, room, department_name, academic_level, match_status, warning
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'MATCHED_EXISTING', $10)`,
-          [
-            uploadRow.id,
-            entry.matchedPersonId,
-            entry.rawName,
-            entry.normalizedName,
-            entry.phone,
-            entry.compoundName,
-            entry.room,
-            entry.departmentName,
-            entry.academicLevel,
-            entry.warnings.join('; ') || null,
-          ]
-        )
+        entryRows.push({
+          personId: entry.matchedPersonId,
+          rawName: entry.rawName,
+          normalizedName: entry.normalizedName,
+          phone: entry.phone,
+          compoundName: entry.compoundName,
+          room: entry.room,
+          departmentName: entry.departmentName,
+          academicLevel: entry.academicLevel,
+          matchStatus: 'MATCHED_EXISTING',
+          warning,
+        })
         continue
       }
 
       // SUGGESTED_NEW
       if (addSet.has(entry.rowNumber)) {
+        const existingId = entry.phone ? existingByPhoneMap.get(entry.phone) : undefined
+        if (existingId) {
+          matchedCount++
+          entryRows.push({
+            personId: existingId,
+            rawName: entry.rawName,
+            normalizedName: entry.normalizedName,
+            phone: entry.phone,
+            compoundName: entry.compoundName,
+            room: entry.room,
+            departmentName: entry.departmentName,
+            academicLevel: entry.academicLevel,
+            matchStatus: 'MATCHED_EXISTING',
+            warning,
+          })
+          continue
+        }
+
         const { firstName, middleName, lastName } = splitName(entry.rawName)
-        let compoundId: string | null = null
-        if (entry.compoundName?.trim()) {
-          const foundCompound = (
-            await client.query<{ id: string }>(
-              'SELECT id FROM compounds WHERE normalized_name = $1 AND is_active = true LIMIT 1',
-              [normalizeCompoundName(entry.compoundName)]
-            )
-          ).rows[0]
-          if (foundCompound) compoundId = foundCompound.id
-        }
+        const compoundId = entry.compoundName?.trim()
+          ? (compoundByNorm.get(normalizeCompoundName(entry.compoundName)) ?? null)
+          : null
+        pendingNew.push({
+          entry,
+          firstName,
+          middleName,
+          lastName,
+          compoundId,
+        })
+      } else {
+        entryRows.push({
+          personId: null,
+          rawName: entry.rawName,
+          normalizedName: entry.normalizedName,
+          phone: entry.phone,
+          compoundName: entry.compoundName,
+          room: entry.room,
+          departmentName: entry.departmentName,
+          academicLevel: entry.academicLevel,
+          matchStatus: 'SUGGESTED_NEW',
+          warning,
+        })
+      }
+    }
 
-        const insertedPerson = (
-          await client.query<{ id: string }>(
-            `INSERT INTO people (
-               first_name, middle_name, last_name, phone_e164,
-               compound_id, room, academic_level, lifecycle_stage,
-               privacy_consent_at, registered_by_staff_id
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'MEMBER', now(), $8)
-             RETURNING id`,
-            [
-              firstName,
-              middleName,
-              lastName,
-              entry.phone,
-              compoundId,
-              entry.room,
-              entry.academicLevel,
-              staffId,
-            ]
-          )
-        ).rows[0]
+    if (matchedUpdates.length > 0) {
+      await client.query(
+        `UPDATE people AS p
+         SET compound_id = COALESCE(p.compound_id, v.compound_id),
+             room = COALESCE(p.room, v.room),
+             academic_level = COALESCE(p.academic_level, v.academic_level),
+             updated_at = now()
+         FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::text[]) AS v(id, compound_id, room, academic_level)
+         WHERE p.id = v.id`,
+        [
+          matchedUpdates.map((u) => u.id),
+          matchedUpdates.map((u) => u.compoundId),
+          matchedUpdates.map((u) => u.room),
+          matchedUpdates.map((u) => u.academicLevel),
+        ]
+      )
+    }
 
-        await client.query(
-          `INSERT INTO person_stage_history (person_id, new_stage, changed_by_staff_id, reason)
-           VALUES ($1, 'MEMBER', $2, 'Added from Sunday attendance sheet upload')`,
-          [insertedPerson.id, staffId]
-        )
-
-        if (entry.departmentId) {
-          await client.query(
-            `INSERT INTO person_departments (person_id, department_id, assigned_by_staff_id)
-             VALUES ($1, $2, $3)`,
-            [insertedPerson.id, entry.departmentId, staffId]
-          )
-        }
-
-        addedCount++
-        await client.query(
-          `INSERT INTO sheet_upload_entries (
-             upload_id, person_id, raw_name, normalized_name, phone_e164,
-             compound_name, room, department_name, academic_level, match_status, warning
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'ADDED_NEW', $10)`,
+    if (pendingNew.length > 0) {
+      const insertedPeople = (
+        await client.query<{ id: string }>(
+          `INSERT INTO people (
+             first_name, middle_name, last_name, phone_e164,
+             compound_id, room, academic_level, lifecycle_stage,
+             privacy_consent_at, registered_by_staff_id
+           )
+           SELECT v.first_name, v.middle_name, v.last_name, v.phone_e164,
+                  v.compound_id, v.room, v.academic_level, $8::person_stage,
+                  now(), $9::uuid
+           FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::uuid[], $6::text[], $7::text[])
+                AS v(first_name, middle_name, last_name, phone_e164, compound_id, room, academic_level)
+           RETURNING id`,
           [
-            uploadRow.id,
-            insertedPerson.id,
-            entry.rawName,
-            entry.normalizedName,
-            entry.phone,
-            entry.compoundName,
-            entry.room,
-            entry.departmentName,
-            entry.academicLevel,
-            entry.warnings.join('; ') || null,
+            pendingNew.map((n) => n.firstName),
+            pendingNew.map((n) => n.middleName),
+            pendingNew.map((n) => n.lastName),
+            pendingNew.map((n) => n.entry.phone),
+            pendingNew.map((n) => n.compoundId),
+            pendingNew.map((n) => n.entry.room),
+            pendingNew.map((n) => n.entry.academicLevel),
+            targetStage,
+            staffId,
           ]
         )
-      } else {
+      ).rows
+
+      const stageReason =
+        data.sheetType === 'FIRST_TIMER'
+          ? 'Added from Sunday first-timers sheet upload'
+          : 'Added from Sunday attendance sheet upload'
+
+      await client.query(
+        `INSERT INTO person_stage_history (person_id, new_stage, changed_by_staff_id, reason)
+         SELECT v.id, $2::person_stage, $3::uuid, $4
+         FROM unnest($1::uuid[]) AS v(id)`,
+        [insertedPeople.map((p) => p.id), targetStage, staffId, stageReason]
+      )
+
+      const deptPairs: Array<{ personId: string; departmentId: string }> = []
+      insertedPeople.forEach((p, idx) => {
+        const item = pendingNew[idx]
+        if (item.entry.departmentId) {
+          deptPairs.push({ personId: p.id, departmentId: item.entry.departmentId })
+        }
+        addedCount++
+        entryRows.push({
+          personId: p.id,
+          rawName: item.entry.rawName,
+          normalizedName: item.entry.normalizedName,
+          phone: item.entry.phone,
+          compoundName: item.entry.compoundName,
+          room: item.entry.room,
+          departmentName: item.entry.departmentName,
+          academicLevel: item.entry.academicLevel,
+          matchStatus: 'ADDED_NEW',
+          warning: item.entry.warnings.join('; ') || null,
+        })
+      })
+
+      if (deptPairs.length > 0) {
         await client.query(
-          `INSERT INTO sheet_upload_entries (
-             upload_id, person_id, raw_name, normalized_name, phone_e164,
-             compound_name, room, department_name, academic_level, match_status, warning
-           ) VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8, 'SUGGESTED_NEW', $9)`,
+          `INSERT INTO person_departments (person_id, department_id, assigned_by_staff_id)
+           SELECT v.person_id, v.department_id, $3::uuid
+           FROM unnest($1::uuid[], $2::uuid[]) AS v(person_id, department_id)`,
           [
-            uploadRow.id,
-            entry.rawName,
-            entry.normalizedName,
-            entry.phone,
-            entry.compoundName,
-            entry.room,
-            entry.departmentName,
-            entry.academicLevel,
-            entry.warnings.join('; ') || null,
+            deptPairs.map((d) => d.personId),
+            deptPairs.map((d) => d.departmentId),
+            staffId,
           ]
         )
       }
+    }
+
+    if (entryRows.length > 0) {
+      await client.query(
+        `INSERT INTO sheet_upload_entries (
+           upload_id, person_id, raw_name, normalized_name, phone_e164,
+           compound_name, room, department_name, academic_level, match_status, warning
+         )
+         SELECT $1::uuid, v.person_id, v.raw_name, v.normalized_name, v.phone_e164,
+                v.compound_name, v.room, v.department_name, v.academic_level, v.match_status, v.warning
+         FROM unnest(
+           $2::uuid[], $3::text[], $4::text[], $5::text[],
+           $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[]
+         ) AS v(person_id, raw_name, normalized_name, phone_e164,
+                compound_name, room, department_name, academic_level, match_status, warning)`,
+        [
+          uploadRow.id,
+          entryRows.map((r) => r.personId),
+          entryRows.map((r) => r.rawName),
+          entryRows.map((r) => r.normalizedName),
+          entryRows.map((r) => r.phone),
+          entryRows.map((r) => r.compoundName),
+          entryRows.map((r) => r.room),
+          entryRows.map((r) => r.departmentName),
+          entryRows.map((r) => r.academicLevel),
+          entryRows.map((r) => r.matchStatus),
+          entryRows.map((r) => r.warning),
+        ]
+      )
     }
 
     await client.query(
@@ -482,6 +612,7 @@ export async function getSheetRetentionReport(db: Pick<pg.Pool, 'query'>) {
       id: string
       service_date: string
       filename: string
+      sheet_type: 'ATTENDANCE' | 'FIRST_TIMER'
       total_rows: number
       matched_count: number
       added_count: number
@@ -490,7 +621,7 @@ export async function getSheetRetentionReport(db: Pick<pg.Pool, 'query'>) {
       uploaded_by_name: string | null
     }>(
       `SELECT u.id, to_char(u.service_date, 'YYYY-MM-DD') AS service_date, u.filename,
-              u.total_rows, u.matched_count, u.added_count, u.skipped_count, u.created_at,
+              u.sheet_type, u.total_rows, u.matched_count, u.added_count, u.skipped_count, u.created_at,
               s.full_name AS uploaded_by_name
        FROM sheet_uploads u
        LEFT JOIN staff_users s ON s.id = u.uploaded_by_staff_id
@@ -499,7 +630,7 @@ export async function getSheetRetentionReport(db: Pick<pg.Pool, 'query'>) {
     )
   ).rows
 
-  const regulars = (
+  const grouped = (
     await db.query<{
       person_id: string | null
       member_code: string | null
@@ -523,19 +654,22 @@ export async function getSheetRetentionReport(db: Pick<pg.Pool, 'query'>) {
        WHERE e.match_status IN ('MATCHED_EXISTING', 'ADDED_NEW', 'SUGGESTED_NEW')
          AND ($1::int IS NULL OR u.service_date >= current_date - ($1::int * interval '1 day'))
        GROUP BY coalesce(e.person_id::text, e.phone_e164, e.normalized_name)
-       HAVING count(DISTINCT u.service_date) >= $2::int
        ORDER BY count(DISTINCT u.service_date) DESC, max(coalesce(p.first_name || ' ' || p.last_name, e.raw_name)) ASC`,
-      [ruleRow.window_days, ruleRow.min_appearances]
+      [ruleRow.window_days]
     )
   ).rows.map(({ phone_e164, ...r }) => ({
     ...r,
     phone: maskPhone(phone_e164),
   }))
 
+  const regulars = grouped.filter((r) => r.appearances >= ruleRow.min_appearances)
+  const oneTimers = grouped.filter((r) => r.appearances < ruleRow.min_appearances)
+
   return {
     rule: ruleRow,
     uploads,
     regulars,
+    oneTimers,
   }
 }
 
