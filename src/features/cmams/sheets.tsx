@@ -90,6 +90,17 @@ type RetentionPerson = {
   dates: string[]
 }
 
+type ServiceSummary = {
+  service_date: string
+  sheet_type: SheetType
+  filenames: string[]
+  total_rows: number
+  unique_people: number
+  matched_count: number
+  added_count: number
+  skipped_count: number
+}
+
 type RetentionReport = {
   rule: { min_appearances: number; window_days: number | null }
   uploads: Array<{
@@ -104,6 +115,7 @@ type RetentionReport = {
     created_at: string
     uploaded_by_name: string | null
   }>
+  serviceSummaries?: ServiceSummary[]
   regulars: RetentionPerson[]
   oneTimers: RetentionPerson[]
 }
@@ -782,23 +794,34 @@ export function SheetUploadsPage() {
               variant='outline'
               size='sm'
               disabled={busy || !report.data?.uploads.length}
-              onClick={() =>
-                report.data &&
+              onClick={() => {
+                if (!report.data) return
+                const rows = report.data.serviceSummaries?.length
+                  ? report.data.serviceSummaries.map((s) => ({
+                      'Service Date': s.service_date,
+                      Type: s.sheet_type === 'FIRST_TIMER' ? 'First-timers' : 'Attendance',
+                      'Unique People': s.unique_people,
+                      'Total Rows': s.total_rows,
+                      Added: s.added_count,
+                      Skipped: s.skipped_count,
+                      'Uploaded Parts': s.filenames.join('; '),
+                    }))
+                  : report.data.uploads.map((u) => ({
+                      'Service Date': u.service_date,
+                      Type: u.sheet_type === 'FIRST_TIMER' ? 'First-timers' : 'Attendance',
+                      Filename: u.filename,
+                      'Total Rows': u.total_rows,
+                      Matched: u.matched_count,
+                      Added: u.added_count,
+                      Skipped: u.skipped_count,
+                      'Uploaded By': u.uploaded_by_name ?? '',
+                    }))
                 downloadWorkbook(
-                  'Sheet History',
-                  `GAMYC-Sheet-History-${new Date().toISOString().slice(0, 10)}.xlsx`,
-                  report.data.uploads.map((u) => ({
-                    'Service Date': u.service_date,
-                    Type: u.sheet_type === 'FIRST_TIMER' ? 'First-timers' : 'Attendance',
-                    Filename: u.filename,
-                    'Total Rows': u.total_rows,
-                    Matched: u.matched_count,
-                    Added: u.added_count,
-                    Skipped: u.skipped_count,
-                    'Uploaded By': u.uploaded_by_name ?? '',
-                  }))
+                  'Service Summary',
+                  `GAMYC-Service-Summary-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                  rows
                 )
-              }
+              }}
             >
               <Download className='size-3.5' />
               Upload summary
@@ -922,13 +945,16 @@ export function SheetUploadsPage() {
           </Card>
         )}
 
-        {report.data && report.data.uploads.length > 0 && (
+        {report.data && (report.data.serviceSummaries?.length ?? 0) > 0 && (
           <Card>
             <CardHeader>
               <CardTitle className='flex items-center gap-2'>
                 <FileSpreadsheet className='size-4' />
-                Uploaded sheet history
+                Uploaded sheets by service
               </CardTitle>
+              <CardDescription>
+                Sheets uploaded with the same service date and type are combined as parts of one service.
+              </CardDescription>
             </CardHeader>
             <CardContent>
               <div className='rounded-lg border'>
@@ -937,31 +963,38 @@ export function SheetUploadsPage() {
                     <TableRow>
                       <TableHead>Service date</TableHead>
                       <TableHead>Type</TableHead>
-                      <TableHead>File</TableHead>
-                      <TableHead>Total</TableHead>
-                      <TableHead>Matched</TableHead>
+                      <TableHead>Parts / Files</TableHead>
+                      <TableHead>Unique people</TableHead>
+                      <TableHead>Rows</TableHead>
                       <TableHead>Added</TableHead>
                       <TableHead>Skipped</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {report.data.uploads.map((u) => (
-                      <TableRow key={u.id}>
+                    {report.data.serviceSummaries!.map((s) => (
+                      <TableRow key={`${s.service_date}-${s.sheet_type}`}>
                         <TableCell className='font-medium'>
-                          {u.service_date}
+                          {s.service_date}
                         </TableCell>
                         <TableCell>
-                          <Badge variant={u.sheet_type === 'FIRST_TIMER' ? 'default' : 'secondary'}>
-                            {u.sheet_type === 'FIRST_TIMER' ? 'First-timers' : 'Attendance'}
+                          <Badge variant={s.sheet_type === 'FIRST_TIMER' ? 'default' : 'secondary'}>
+                            {s.sheet_type === 'FIRST_TIMER' ? 'First-timers' : 'Attendance'}
                           </Badge>
                         </TableCell>
                         <TableCell className='text-xs text-muted-foreground'>
-                          {u.filename}
+                          {s.filenames.length > 1 && (
+                            <span className='mr-1.5 font-medium text-foreground'>
+                              {s.filenames.length} parts:
+                            </span>
+                          )}
+                          {s.filenames.join(', ')}
                         </TableCell>
-                        <TableCell className='tabular-nums'>{u.total_rows}</TableCell>
-                        <TableCell className='tabular-nums'>{u.matched_count}</TableCell>
-                        <TableCell className='tabular-nums'>{u.added_count}</TableCell>
-                        <TableCell className='tabular-nums'>{u.skipped_count}</TableCell>
+                        <TableCell className='font-semibold tabular-nums'>
+                          {s.unique_people}
+                        </TableCell>
+                        <TableCell className='tabular-nums'>{s.total_rows}</TableCell>
+                        <TableCell className='tabular-nums'>{s.added_count}</TableCell>
+                        <TableCell className='tabular-nums'>{s.skipped_count}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>

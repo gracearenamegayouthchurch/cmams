@@ -665,9 +665,64 @@ export async function getSheetRetentionReport(db: Pick<pg.Pool, 'query'>) {
   const regulars = grouped.filter((r) => r.appearances >= ruleRow.min_appearances)
   const oneTimers = grouped.filter((r) => r.appearances < ruleRow.min_appearances)
 
+  const uniqueByServiceRes = await db.query<{
+    service_date: string
+    sheet_type: 'ATTENDANCE' | 'FIRST_TIMER'
+    unique_people: number
+  }>(
+    `SELECT
+       to_char(u.service_date, 'YYYY-MM-DD') AS service_date,
+       u.sheet_type,
+       count(DISTINCT coalesce(e.person_id::text, e.phone_e164, e.normalized_name))::int AS unique_people
+     FROM sheet_upload_entries e
+     JOIN sheet_uploads u ON u.id = e.upload_id
+     WHERE e.match_status IN ('MATCHED_EXISTING', 'ADDED_NEW', 'SUGGESTED_NEW')
+     GROUP BY u.service_date, u.sheet_type`
+  )
+  const uniqueMap = new Map(
+    uniqueByServiceRes.rows.map((r) => [`${r.service_date}::${r.sheet_type}`, r.unique_people])
+  )
+
+  const serviceMap = new Map<
+    string,
+    {
+      service_date: string
+      sheet_type: 'ATTENDANCE' | 'FIRST_TIMER'
+      filenames: string[]
+      total_rows: number
+      unique_people: number
+      matched_count: number
+      added_count: number
+      skipped_count: number
+    }
+  >()
+  for (const u of uploads) {
+    const key = `${u.service_date}::${u.sheet_type}`
+    const existing = serviceMap.get(key)
+    if (existing) {
+      existing.filenames.push(`${u.filename} (${u.total_rows})`)
+      existing.total_rows += u.total_rows
+      existing.matched_count += u.matched_count
+      existing.added_count += u.added_count
+      existing.skipped_count += u.skipped_count
+    } else {
+      serviceMap.set(key, {
+        service_date: u.service_date,
+        sheet_type: u.sheet_type,
+        filenames: [`${u.filename} (${u.total_rows})`],
+        total_rows: u.total_rows,
+        unique_people: uniqueMap.get(key) ?? 0,
+        matched_count: u.matched_count,
+        added_count: u.added_count,
+        skipped_count: u.skipped_count,
+      })
+    }
+  }
+
   return {
     rule: ruleRow,
     uploads,
+    serviceSummaries: [...serviceMap.values()],
     regulars,
     oneTimers,
   }
