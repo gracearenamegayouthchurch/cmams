@@ -19,6 +19,7 @@ export type Person = {
   lifecycle_stage: string
   registered_at?: string
   attendance_count?: number
+  attended_dates?: string[]
   last_attended_at?: string | null
   household_id?: string
   score?: number

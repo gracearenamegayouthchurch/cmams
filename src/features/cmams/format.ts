@@ -62,6 +62,8 @@ const methodLabels: Record<string, string> = {
   QR_SCANNER: 'Scanner',
   SHORT_CODE: 'Card code',
   MANUAL_DESK: 'Desk check-in',
+  SHEET_ATTENDANCE: 'Attendance sheet',
+  SHEET_FIRST_TIMER: 'First-timers sheet',
 }
 
 export function formatCheckinMethod(method: string): string {

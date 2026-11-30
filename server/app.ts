@@ -20,6 +20,7 @@ import {
   registerPerson,
   resolveCompound,
   updatePersonProfile,
+  exportPeopleForSheet,
 } from './people.js'
 import { compoundRegion } from './compound-regions.js'
 import { issueCard, revokeCard, listActiveCards, listUnissuedPeople } from './cards.js'
@@ -809,7 +810,8 @@ export async function handleApi(request: Request): Promise<Response> {
       [/^\/api\/v1\/dashboard(?:\/|$)/, 'dashboard'],
       [/^\/api\/v1\/analytics(?:\/|$)/, 'dashboard'],
       [/^\/api\/v1\/reports(?:\/|$)/, 'export'],
-      [/^\/api\/v1\/sheets(?:\/|$)/, method === 'GET' ? 'export' : 'staff'],
+      [/^\/api\/v1\/sheets\/rules$/, 'staff'],
+      [/^\/api\/v1\/sheets(?:\/|$)/, method === 'GET' ? 'directory' : 'register'],
       [/^\/api\/v1\/cards(?:\/|$)/, 'cards'],
     ]
     const capability = actions.find(([pattern]) => pattern.test(path))?.[1]
@@ -818,6 +820,10 @@ export async function handleApi(request: Request): Promise<Response> {
       return json({ error: 'Action not permitted' }, 403)
     if (path === '/api/v1/sheets/retention' && method === 'GET') {
       return json(await getSheetRetentionReport(getDb()))
+    }
+    if (path === '/api/v1/sheets/export-people' && method === 'GET') {
+      const stage = url.searchParams.get('stage') ?? undefined
+      return json({ people: await exportPeopleForSheet(getDb(), stage) })
     }
     if (path === '/api/v1/sheets/preview' && method === 'POST') {
       return json(await previewSheetUpload(getDb(), await request.json()))

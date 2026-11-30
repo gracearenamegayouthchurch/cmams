@@ -4,6 +4,7 @@ import * as XLSX from 'xlsx'
 import {
   AlertTriangle,
   CheckCircle2,
+  Download,
   FileSpreadsheet,
   Settings2,
   Upload,
@@ -169,7 +170,12 @@ function parseWorkbookRows(buffer: ArrayBuffer): ParsedRow[] {
 export function SheetUploadsPage() {
   const queryClient = useQueryClient()
   const session = useQuery({ queryKey: ['session'], queryFn: getSession })
-  const isAdmin = session.data?.staff?.role === 'ADMIN'
+  const role = session.data?.staff?.role
+  const isAdmin = role === 'ADMIN'
+  const canUpload =
+    role === 'ADMIN' ||
+    role === 'SERVICE_SUPERVISOR' ||
+    role === 'REGISTRATION_DESK'
 
   const report = useQuery({
     queryKey: ['sheet-retention'],
@@ -338,10 +344,85 @@ export function SheetUploadsPage() {
     })
   }
 
+  function downloadWorkbook(
+    sheetName: string,
+    fileName: string,
+    rows: Array<Record<string, string | number | null | undefined>>
+  ) {
+    const ws = XLSX.utils.json_to_sheet(rows)
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31))
+    XLSX.writeFile(wb, fileName)
+  }
+
+  function downloadTemplate() {
+    downloadWorkbook('Attendance Template', 'GAMYC-Sheet-Template.xlsx', [
+      {
+        Name: 'Grace Example',
+        'Phone Number': '08012345678',
+        'Hostel/Compound Name': 'Hostel A',
+        'Room Number': '12',
+        Department: 'Choir',
+        Level: '200',
+      },
+    ])
+  }
+
+  async function exportPeopleExcel(stage?: 'FIRST_TIMER') {
+    setBusy(true)
+    setError('')
+    try {
+      const qs = stage ? `?stage=${stage}` : ''
+      const res = await api<{
+        people: Array<{
+          member_code: string
+          first_name: string
+          middle_name: string | null
+          last_name: string
+          phone: string
+          email: string | null
+          lifecycle_stage: string
+          compound_name: string | null
+          room: string | null
+          academic_level: string | null
+          department_name: string | null
+          cell_name: string | null
+          attendance_count: number
+          attended_dates: string[]
+        }>
+      }>(`/api/v1/sheets/export-people${qs}`)
+      const today = new Date().toISOString().slice(0, 10)
+      downloadWorkbook(
+        stage === 'FIRST_TIMER' ? 'First Timers' : 'All Members',
+        stage === 'FIRST_TIMER'
+          ? `GAMYC-First-Timers-${today}.xlsx`
+          : `GAMYC-Members-${today}.xlsx`,
+        res.people.map((p) => ({
+          Code: p.member_code,
+          Name: [p.first_name, p.middle_name, p.last_name].filter(Boolean).join(' '),
+          Phone: p.phone,
+          Email: p.email ?? '',
+          Stage: p.lifecycle_stage,
+          Compound: p.compound_name ?? '',
+          Room: p.room ?? '',
+          Department: p.department_name ?? '',
+          Cell: p.cell_name ?? '',
+          Level: p.academic_level ?? '',
+          'Services Attended': p.attendance_count,
+          'Dates Attended': p.attended_dates.join(', '),
+        }))
+      )
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Export failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <ChurchPage
       title='Sheet Uploads & Retention'
-      description='Upload Sunday attendance sheets to match members, add missing people, and track regular attendance.'
+      description='Upload Sunday attendance or first-timers Excel sheets, see who attends consistently, and download Excel reports.'
     >
       <div className='space-y-6'>
         {error && (
@@ -362,31 +443,45 @@ export function SheetUploadsPage() {
           </p>
         )}
 
-        {isAdmin && (
+        {canUpload && (
           <div className='grid gap-5 lg:grid-cols-3'>
-            <Card className='lg:col-span-2'>
+            <Card className={isAdmin ? 'lg:col-span-2' : 'lg:col-span-3'}>
               <CardHeader>
-                <CardTitle className='flex items-center gap-2'>
-                  <Upload className='size-4' />
-                  Upload Sunday sheet
-                </CardTitle>
-                <CardDescription>
-                  Pick the service date and upload the Excel (.xlsx) or CSV sheet.
-                  Existing attendance check-in records are not modified.
-                </CardDescription>
+                <div className='flex flex-wrap items-start justify-between gap-2'>
+                  <div>
+                    <CardTitle className='flex items-center gap-2'>
+                      <Upload className='size-4' />
+                      Upload Sunday sheet
+                    </CardTitle>
+                    <CardDescription className='mt-1'>
+                      Follow these 3 quick steps to record a paper attendance or first-timers sheet.
+                    </CardDescription>
+                  </div>
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    onClick={downloadTemplate}
+                  >
+                    <Download className='size-3.5' />
+                    Blank template (.xlsx)
+                  </Button>
+                </div>
               </CardHeader>
               <CardContent>
                 <form onSubmit={(e) => void runPreview(e)} className='space-y-4'>
-                  <div className='space-y-1.5'>
-                    <Label>Sheet type</Label>
-                    <div className='flex flex-wrap gap-2'>
+                  <div className='space-y-1.5 rounded-lg border bg-muted/30 p-3'>
+                    <Label className='text-xs font-semibold uppercase tracking-wide text-muted-foreground'>
+                      Step 1 — What kind of sheet are you uploading?
+                    </Label>
+                    <div className='flex flex-wrap gap-2 pt-1'>
                       <Button
                         type='button'
                         size='sm'
                         variant={sheetType === 'ATTENDANCE' ? 'default' : 'outline'}
                         onClick={() => setSheetType('ATTENDANCE')}
                       >
-                        Sunday attendance
+                        Sunday attendance (Members)
                       </Button>
                       <Button
                         type='button'
@@ -394,86 +489,109 @@ export function SheetUploadsPage() {
                         variant={sheetType === 'FIRST_TIMER' ? 'default' : 'outline'}
                         onClick={() => setSheetType('FIRST_TIMER')}
                       >
-                        First-timers sheet
+                        First-timers sheet (New visitors)
                       </Button>
                     </div>
+                    <p className='text-xs text-muted-foreground'>
+                      {sheetType === 'FIRST_TIMER'
+                        ? 'New people from this sheet will be saved as First-Timers so pastors can welcome and follow them up.'
+                        : 'New people from this sheet will be saved as Members. Anyone already in the database will be matched automatically.'}
+                    </p>
                   </div>
-                  <div className='grid gap-3 sm:grid-cols-2'>
-                    <div className='space-y-1'>
-                      <Label htmlFor='sheet-date'>Service date</Label>
-                      <Input
-                        id='sheet-date'
-                        type='date'
-                        required
-                        value={serviceDate}
-                        onChange={(e) => setServiceDate(e.target.value)}
-                      />
+
+                  <div className='space-y-2 rounded-lg border bg-muted/30 p-3'>
+                    <Label className='text-xs font-semibold uppercase tracking-wide text-muted-foreground'>
+                      Step 2 — Pick the Sunday date and select the Excel / CSV file
+                    </Label>
+                    <div className='grid gap-3 sm:grid-cols-2'>
+                      <div className='space-y-1'>
+                        <Label htmlFor='sheet-date'>Service date</Label>
+                        <Input
+                          id='sheet-date'
+                          type='date'
+                          required
+                          value={serviceDate}
+                          onChange={(e) => setServiceDate(e.target.value)}
+                        />
+                      </div>
+                      <div className='space-y-1'>
+                        <Label htmlFor='sheet-file'>Excel / CSV file</Label>
+                        <Input
+                          id='sheet-file'
+                          type='file'
+                          accept='.xlsx,.xls,.csv'
+                          onChange={(e) => void handleFileChange(e)}
+                        />
+                      </div>
                     </div>
-                    <div className='space-y-1'>
-                      <Label htmlFor='sheet-file'>Excel / CSV file</Label>
-                      <Input
-                        id='sheet-file'
-                        type='file'
-                        accept='.xlsx,.xls,.csv'
-                        onChange={(e) => void handleFileChange(e)}
-                      />
-                    </div>
+                    <p className='text-xs text-muted-foreground'>
+                      Columns: <strong>Name</strong> and <strong>Phone Number</strong> (required). Optional: Hostel/Compound, Room, Department, Level.
+                    </p>
                   </div>
+
                   {parsedRows.length > 0 && (
                     <p className='text-xs text-muted-foreground'>
                       Loaded <strong>{parsedRows.length}</strong> rows from{' '}
                       <span className='font-mono'>{filename}</span>.
                     </p>
                   )}
-                  <Button type='submit' disabled={busy || parsedRows.length === 0}>
-                    {busy ? 'Checking…' : 'Preview & match'}
-                  </Button>
+
+                  <div className='flex flex-wrap items-center gap-3'>
+                    <Button type='submit' disabled={busy || parsedRows.length === 0}>
+                      {busy ? 'Checking…' : 'Step 3: Preview & match'}
+                    </Button>
+                    <span className='text-xs text-muted-foreground'>
+                      You will review all matches before anything is saved.
+                    </span>
+                  </div>
                 </form>
               </CardContent>
             </Card>
 
-            <Card>
-              <CardHeader>
-                <CardTitle className='flex items-center gap-2'>
-                  <Settings2 className='size-4' />
-                  Retention rule
-                </CardTitle>
-                <CardDescription>
-                  Configure how many uploaded sheets qualify someone as a regular.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <form onSubmit={(e) => void saveRule(e)} className='space-y-3'>
-                  <div className='space-y-1'>
-                    <Label htmlFor='rule-min'>Minimum appearances</Label>
-                    <Input
-                      id='rule-min'
-                      type='number'
-                      min={1}
-                      max={52}
-                      required
-                      value={minAppearances}
-                      onChange={(e) => setMinAppearances(e.target.value)}
-                    />
-                  </div>
-                  <div className='space-y-1'>
-                    <Label htmlFor='rule-days'>Within last N days (optional)</Label>
-                    <Input
-                      id='rule-days'
-                      type='number'
-                      min={1}
-                      max={365}
-                      placeholder='All uploaded sheets'
-                      value={windowDays}
-                      onChange={(e) => setWindowDays(e.target.value)}
-                    />
-                  </div>
-                  <Button type='submit' variant='outline' disabled={busy}>
-                    Save rule
-                  </Button>
-                </form>
-              </CardContent>
-            </Card>
+            {isAdmin && (
+              <Card>
+                <CardHeader>
+                  <CardTitle className='flex items-center gap-2'>
+                    <Settings2 className='size-4' />
+                    Retention rule
+                  </CardTitle>
+                  <CardDescription>
+                    Configure how many uploaded sheets qualify someone as a regular.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <form onSubmit={(e) => void saveRule(e)} className='space-y-3'>
+                    <div className='space-y-1'>
+                      <Label htmlFor='rule-min'>Minimum appearances</Label>
+                      <Input
+                        id='rule-min'
+                        type='number'
+                        min={1}
+                        max={52}
+                        required
+                        value={minAppearances}
+                        onChange={(e) => setMinAppearances(e.target.value)}
+                      />
+                    </div>
+                    <div className='space-y-1'>
+                      <Label htmlFor='rule-days'>Within last N days (optional)</Label>
+                      <Input
+                        id='rule-days'
+                        type='number'
+                        min={1}
+                        max={365}
+                        placeholder='All uploaded sheets'
+                        value={windowDays}
+                        onChange={(e) => setWindowDays(e.target.value)}
+                      />
+                    </div>
+                    <Button type='submit' variant='outline' disabled={busy}>
+                      Save rule
+                    </Button>
+                  </form>
+                </CardContent>
+              </Card>
+            )}
           </div>
         )}
 
@@ -583,8 +701,116 @@ export function SheetUploadsPage() {
         <Card>
           <CardHeader>
             <CardTitle className='flex items-center gap-2'>
+              <Download className='size-4' />
+              Download Excel Reports (.xlsx)
+            </CardTitle>
+            <CardDescription>
+              Export church data as Excel spreadsheets for follow-up, pastoral review, or printing.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className='flex flex-wrap gap-2'>
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              disabled={busy || !report.data?.regulars.length}
+              onClick={() =>
+                report.data &&
+                downloadWorkbook(
+                  'Consistent Members',
+                  `GAMYC-Consistent-Members-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                  report.data.regulars.map((r) => ({
+                    Name: r.display_name,
+                    Code: r.member_code ?? '',
+                    Phone: r.phone ?? '',
+                    Stage: r.lifecycle_stage ?? '',
+                    'Services Attended': r.appearances,
+                    'Dates Attended': r.dates.join(', '),
+                  }))
+                )
+              }
+            >
+              <Download className='size-3.5' />
+              Consistent members ({report.data?.regulars.length ?? 0})
+            </Button>
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              disabled={busy || !report.data?.oneTimers.length}
+              onClick={() =>
+                report.data &&
+                downloadWorkbook(
+                  'Came Once',
+                  `GAMYC-Came-Once-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                  report.data.oneTimers.map((r) => ({
+                    Name: r.display_name,
+                    Code: r.member_code ?? '',
+                    Phone: r.phone ?? '',
+                    Stage: r.lifecycle_stage ?? '',
+                    'Services Attended': r.appearances,
+                    'Date Attended': r.dates.join(', '),
+                  }))
+                )
+              }
+            >
+              <Download className='size-3.5' />
+              Came once ({report.data?.oneTimers.length ?? 0})
+            </Button>
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              disabled={busy}
+              onClick={() => void exportPeopleExcel()}
+            >
+              <Download className='size-3.5' />
+              All members directory
+            </Button>
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              disabled={busy}
+              onClick={() => void exportPeopleExcel('FIRST_TIMER')}
+            >
+              <Download className='size-3.5' />
+              First-timers list
+            </Button>
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              disabled={busy || !report.data?.uploads.length}
+              onClick={() =>
+                report.data &&
+                downloadWorkbook(
+                  'Sheet History',
+                  `GAMYC-Sheet-History-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                  report.data.uploads.map((u) => ({
+                    'Service Date': u.service_date,
+                    Type: u.sheet_type === 'FIRST_TIMER' ? 'First-timers' : 'Attendance',
+                    Filename: u.filename,
+                    'Total Rows': u.total_rows,
+                    Matched: u.matched_count,
+                    Added: u.added_count,
+                    Skipped: u.skipped_count,
+                    'Uploaded By': u.uploaded_by_name ?? '',
+                  }))
+                )
+              }
+            >
+              <Download className='size-3.5' />
+              Upload summary
+            </Button>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className='flex items-center gap-2'>
               <Users className='size-4' />
-              Regular attendees from uploaded sheets
+              Consistent members ({report.data?.regulars.length ?? 0})
             </CardTitle>
             <CardDescription>
               People appearing on at least{' '}

@@ -284,10 +284,29 @@ export async function listPeoplePaginated(
 
   const result = await db.query(
     `SELECT p.id,p.member_code,p.first_name,p.last_name,p.phone_e164,p.lifecycle_stage,p.registered_at,
-      (SELECT count(*)::int FROM attendance_records a WHERE a.person_id=p.id) AS attendance_count,
-      (SELECT max(a.checked_in_at) FROM attendance_records a WHERE a.person_id=p.id) AS last_attended_at,
+      coalesce(att.attended_dates, ARRAY[]::text[]) AS attended_dates,
+      coalesce(array_length(att.attended_dates, 1), 0)::int AS attendance_count,
+      GREATEST(
+        (SELECT max(a.checked_in_at) FROM attendance_records a WHERE a.person_id=p.id),
+        (SELECT max(u.service_date::timestamptz) FROM sheet_upload_entries e JOIN sheet_uploads u ON u.id=e.upload_id WHERE e.person_id=p.id AND e.match_status IN ('MATCHED_EXISTING','ADDED_NEW'))
+      ) AS last_attended_at,
       count(*) OVER()::int AS total_count
     FROM people p
+    LEFT JOIN LATERAL (
+      SELECT array_agg(DISTINCT dt ORDER BY dt DESC) AS attended_dates
+      FROM (
+        SELECT to_char((s.scheduled_start_at AT TIME ZONE 'Africa/Lagos')::date, 'YYYY-MM-DD') AS dt
+        FROM attendance_records a
+        JOIN services s ON s.id = a.service_id
+        WHERE a.person_id = p.id
+        UNION ALL
+        SELECT to_char(u.service_date, 'YYYY-MM-DD') AS dt
+        FROM sheet_upload_entries e
+        JOIN sheet_uploads u ON u.id = e.upload_id
+        WHERE e.person_id = p.id
+          AND e.match_status IN ('MATCHED_EXISTING','ADDED_NEW')
+      ) dates
+    ) att ON true
     WHERE p.deleted_at IS NULL
        AND ($1 = '' OR p.full_name_normalized ILIKE '%' || lower($1) || '%' OR p.member_code ILIKE '%' || $1 || '%'
          OR ($5 <> '' AND regexp_replace(coalesce(p.phone_e164, ''), '[^0-9]', '', 'g') LIKE '%' || $5 || '%')
@@ -352,7 +371,8 @@ export async function getPersonAttendanceHistory(
 ) {
   const personResult = await db.query(
     `SELECT p.id,p.member_code,p.first_name,p.last_name,p.phone_e164,p.lifecycle_stage,p.registered_at,
-      (SELECT count(*)::int FROM attendance_records a WHERE a.person_id=p.id) AS attendance_count
+      (SELECT count(*)::int FROM attendance_records a WHERE a.person_id=p.id)
+      + (SELECT count(DISTINCT u.service_date)::int FROM sheet_upload_entries e JOIN sheet_uploads u ON u.id=e.upload_id WHERE e.person_id=p.id AND e.match_status IN ('MATCHED_EXISTING','ADDED_NEW')) AS attendance_count
     FROM people p WHERE p.id=$1 AND p.deleted_at IS NULL`,
     [personId]
   )
@@ -371,13 +391,27 @@ export async function getPersonAttendanceHistory(
   if (!row) return null
 
   const historyResult = await db.query(
-    `SELECT a.id,a.service_id,a.checked_in_at,a.checkin_method,a.snapshot_stage,
-      s.name AS service_name,s.category AS service_category,s.scheduled_start_at
-    FROM attendance_records a
-    JOIN services s ON s.id=a.service_id
-    WHERE a.person_id=$1
-    ORDER BY a.checked_in_at DESC
-    LIMIT 100`,
+    `SELECT * FROM (
+       SELECT a.id, a.service_id, a.checked_in_at, a.checkin_method::text AS checkin_method,
+              a.snapshot_stage::text AS snapshot_stage,
+              s.name AS service_name, s.category::text AS service_category, s.scheduled_start_at
+       FROM attendance_records a
+       JOIN services s ON s.id = a.service_id
+       WHERE a.person_id = $1
+       UNION ALL
+       SELECT e.id, u.id AS service_id, u.service_date::timestamptz AS checked_in_at,
+              CASE WHEN u.sheet_type = 'FIRST_TIMER' THEN 'SHEET_FIRST_TIMER' ELSE 'SHEET_ATTENDANCE' END AS checkin_method,
+              p.lifecycle_stage::text AS snapshot_stage,
+              'Sunday Sheet (' || u.filename || ')' AS service_name,
+              'SUNDAY_SERVICE' AS service_category,
+              u.service_date::timestamptz AS scheduled_start_at
+       FROM sheet_upload_entries e
+       JOIN sheet_uploads u ON u.id = e.upload_id
+       JOIN people p ON p.id = e.person_id
+       WHERE e.person_id = $1 AND e.match_status IN ('MATCHED_EXISTING','ADDED_NEW')
+     ) combined
+     ORDER BY checked_in_at DESC
+     LIMIT 100`,
     [personId]
   )
 
@@ -799,4 +833,78 @@ export async function updatePersonProfile(
   } finally {
     client.release()
   }
+}
+
+export async function exportPeopleForSheet(
+  db: Pick<pg.Pool, 'query'>,
+  stage?: string
+) {
+  const validStage = [
+    'FIRST_TIMER',
+    'RETURNING_VISITOR',
+    'REGULAR_ATTENDEE',
+    'MEMBER',
+  ].includes(stage ?? '')
+    ? stage!
+    : ''
+
+  const result = await db.query<{
+    member_code: string
+    first_name: string
+    middle_name: string | null
+    last_name: string
+    phone_e164: string | null
+    email: string | null
+    lifecycle_stage: string
+    compound_name: string | null
+    room: string | null
+    academic_level: string | null
+    department_name: string | null
+    cell_name: string | null
+    attended_dates: string[]
+    attendance_count: number
+  }>(
+    `SELECT
+       p.member_code,
+       p.first_name,
+       p.middle_name,
+       p.last_name,
+       p.phone_e164,
+       p.email,
+       p.lifecycle_stage::text AS lifecycle_stage,
+       c.name AS compound_name,
+       p.room,
+       p.academic_level,
+       (SELECT d.name FROM person_departments pd JOIN departments d ON d.id = pd.department_id
+        WHERE pd.person_id = p.id AND pd.valid_to IS NULL LIMIT 1) AS department_name,
+       (SELECT cl.name FROM cell_memberships cm JOIN cells cl ON cl.id = cm.cell_id
+        WHERE cm.person_id = p.id AND cm.valid_to IS NULL LIMIT 1) AS cell_name,
+       coalesce(att.attended_dates, ARRAY[]::text[]) AS attended_dates,
+       coalesce(array_length(att.attended_dates, 1), 0)::int AS attendance_count
+     FROM people p
+     LEFT JOIN compounds c ON c.id = p.compound_id
+     LEFT JOIN LATERAL (
+       SELECT array_agg(DISTINCT dt ORDER BY dt DESC) AS attended_dates
+       FROM (
+         SELECT to_char((s.scheduled_start_at AT TIME ZONE 'Africa/Lagos')::date, 'YYYY-MM-DD') AS dt
+         FROM attendance_records a
+         JOIN services s ON s.id = a.service_id
+         WHERE a.person_id = p.id
+         UNION ALL
+         SELECT to_char(u.service_date, 'YYYY-MM-DD') AS dt
+         FROM sheet_upload_entries e
+         JOIN sheet_uploads u ON u.id = e.upload_id
+         WHERE e.person_id = p.id AND e.match_status IN ('MATCHED_EXISTING','ADDED_NEW')
+       ) d
+     ) att ON true
+     WHERE p.deleted_at IS NULL
+       AND ($1 = '' OR p.lifecycle_stage::text = $1)
+     ORDER BY attendance_count DESC, p.first_name ASC, p.last_name ASC`,
+    [validStage]
+  )
+
+  return result.rows.map(({ phone_e164, ...r }) => ({
+    ...r,
+    phone: maskPhone(phone_e164) ?? '',
+  }))
 }

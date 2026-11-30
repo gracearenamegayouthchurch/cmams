@@ -9,7 +9,7 @@ export const homeForRole: Record<Staff['role'], string> = {
 }
 
 const access: Record<Staff['role'], string[]> = {
-  REGISTRATION_DESK: ['Scan', 'Registration', 'First-Timers', 'Members'],
+  REGISTRATION_DESK: ['Scan', 'Registration', 'First-Timers', 'Members', 'Sheet Uploads'],
   SERVICE_SUPERVISOR: [
     'Dashboard',
     'Analytics',
@@ -19,6 +19,7 @@ const access: Record<Staff['role'], string[]> = {
     'Members',
     'Services',
     'Cards',
+    'Sheet Uploads',
   ],
   ADMIN: [
     'Dashboard',

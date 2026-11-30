@@ -1,12 +1,13 @@
 import { expect, it } from 'vitest'
 import { visibleNavigation } from './access'
 
-it('shows the registration desk scan, registration, first-timers, and members', () => {
+it('shows the registration desk scan, registration, first-timers, members, and sheet uploads', () => {
   expect(visibleNavigation('REGISTRATION_DESK')).toEqual([
     'Scan',
     'Registration',
     'First-Timers',
     'Members',
+    'Sheet Uploads',
   ])
   expect(visibleNavigation('PASTOR_VIEWER')).toEqual([
     'Dashboard',

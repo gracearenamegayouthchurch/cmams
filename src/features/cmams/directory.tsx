@@ -223,9 +223,33 @@ export function DirectoryPage() {
                         {person.phone || '—'}
                       </TableCell>
                       <TableCell className='tabular-nums'>
-                        {typeof person.attendance_count === 'number'
-                          ? `${person.attendance_count} ${person.attendance_count === 1 ? 'service' : 'services'}`
-                          : '—'}
+                        <div className='space-y-0.5'>
+                          <div>
+                            {typeof person.attendance_count === 'number'
+                              ? `${person.attendance_count} ${person.attendance_count === 1 ? 'service' : 'services'}`
+                              : '—'}
+                          </div>
+                          {person.attended_dates && person.attended_dates.length > 0 && (
+                            <div className='flex flex-wrap gap-1'>
+                              {person.attended_dates.slice(0, 4).map((dt) => (
+                                <span
+                                  key={dt}
+                                  className='rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground'
+                                >
+                                  {new Date(`${dt}T12:00:00Z`).toLocaleDateString(
+                                    undefined,
+                                    { month: 'short', day: 'numeric' }
+                                  )}
+                                </span>
+                              ))}
+                              {person.attended_dates.length > 4 && (
+                                <span className='text-[11px] text-muted-foreground'>
+                                  +{person.attended_dates.length - 4} more
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell className='text-muted-foreground tabular-nums'>
                         {person.last_attended_at
