@@ -822,8 +822,16 @@ export async function handleApi(request: Request): Promise<Response> {
       return json(await getSheetRetentionReport(getDb()))
     }
     if (path === '/api/v1/sheets/export-people' && method === 'GET') {
-      const stage = url.searchParams.get('stage') ?? undefined
-      return json({ people: await exportPeopleForSheet(getDb(), stage) })
+      return json({
+        people: await exportPeopleForSheet(getDb(), {
+          stage: url.searchParams.get('stage') ?? undefined,
+          attendance: url.searchParams.get('attendance') ?? undefined,
+          missing: url.searchParams.get('missing') ?? undefined,
+          departmentId: url.searchParams.get('departmentId') ?? undefined,
+          compoundId: url.searchParams.get('compoundId') ?? undefined,
+          q: url.searchParams.get('q') ?? undefined,
+        }),
+      })
     }
     if (path === '/api/v1/sheets/preview' && method === 'POST') {
       return json(await previewSheetUpload(getDb(), await request.json()))

@@ -835,18 +835,55 @@ export async function updatePersonProfile(
   }
 }
 
+export type ExportPeopleFilters = {
+  stage?: string
+  attendance?: string
+  missing?: string
+  departmentId?: string
+  compoundId?: string
+  q?: string
+}
+
 export async function exportPeopleForSheet(
   db: Pick<pg.Pool, 'query'>,
-  stage?: string
+  filtersOrStage?: string | ExportPeopleFilters
 ) {
+  const filters: ExportPeopleFilters =
+    typeof filtersOrStage === 'string'
+      ? { stage: filtersOrStage }
+      : (filtersOrStage ?? {})
+
   const validStage = [
     'FIRST_TIMER',
     'RETURNING_VISITOR',
     'REGULAR_ATTENDEE',
     'MEMBER',
-  ].includes(stage ?? '')
-    ? stage!
+  ].includes(filters.stage ?? '')
+    ? filters.stage!
     : ''
+
+  const validAttendance = ['2plus', 'once', 'zero'].includes(
+    filters.attendance ?? ''
+  )
+    ? filters.attendance!
+    : 'all'
+
+  const validMissing = [
+    'incomplete',
+    'no_phone',
+    'no_compound',
+    'no_department',
+  ].includes(filters.missing ?? '')
+    ? filters.missing!
+    : 'all'
+
+  const validDeptId = z.uuid().safeParse(filters.departmentId ?? '').success
+    ? filters.departmentId!
+    : ''
+  const validCompoundId = z.uuid().safeParse(filters.compoundId ?? '').success
+    ? filters.compoundId!
+    : ''
+  const trimmedSearch = (filters.q ?? '').trim().slice(0, 80)
 
   const result = await db.query<{
     member_code: string
@@ -864,43 +901,76 @@ export async function exportPeopleForSheet(
     attended_dates: string[]
     attendance_count: number
   }>(
-    `SELECT
-       p.member_code,
-       p.first_name,
-       p.middle_name,
-       p.last_name,
-       p.phone_e164,
-       p.email,
-       p.lifecycle_stage::text AS lifecycle_stage,
-       c.name AS compound_name,
-       p.room,
-       p.academic_level,
-       (SELECT d.name FROM person_departments pd JOIN departments d ON d.id = pd.department_id
-        WHERE pd.person_id = p.id AND pd.valid_to IS NULL LIMIT 1) AS department_name,
-       (SELECT cl.name FROM cell_memberships cm JOIN cells cl ON cl.id = cm.cell_id
-        WHERE cm.person_id = p.id AND cm.valid_to IS NULL LIMIT 1) AS cell_name,
-       coalesce(att.attended_dates, ARRAY[]::text[]) AS attended_dates,
-       coalesce(array_length(att.attended_dates, 1), 0)::int AS attendance_count
-     FROM people p
-     LEFT JOIN compounds c ON c.id = p.compound_id
-     LEFT JOIN LATERAL (
-       SELECT array_agg(DISTINCT dt ORDER BY dt DESC) AS attended_dates
-       FROM (
-         SELECT to_char((s.scheduled_start_at AT TIME ZONE 'Africa/Lagos')::date, 'YYYY-MM-DD') AS dt
-         FROM attendance_records a
-         JOIN services s ON s.id = a.service_id
-         WHERE a.person_id = p.id
-         UNION ALL
-         SELECT to_char(u.service_date, 'YYYY-MM-DD') AS dt
-         FROM sheet_upload_entries e
-         JOIN sheet_uploads u ON u.id = e.upload_id
-         WHERE e.person_id = p.id AND e.match_status IN ('MATCHED_EXISTING','ADDED_NEW')
-       ) d
-     ) att ON true
-     WHERE p.deleted_at IS NULL
-       AND ($1 = '' OR p.lifecycle_stage::text = $1)
-     ORDER BY attendance_count DESC, p.first_name ASC, p.last_name ASC`,
-    [validStage]
+    `SELECT * FROM (
+       SELECT
+         p.member_code,
+         p.first_name,
+         p.middle_name,
+         p.last_name,
+         p.phone_e164,
+         p.email,
+         p.lifecycle_stage::text AS lifecycle_stage,
+         p.compound_id,
+         c.name AS compound_name,
+         p.room,
+         p.academic_level,
+         dept.department_id,
+         dept.department_name,
+         (SELECT cl.name FROM cell_memberships cm JOIN cells cl ON cl.id = cm.cell_id
+          WHERE cm.person_id = p.id AND cm.valid_to IS NULL LIMIT 1) AS cell_name,
+         coalesce(att.attended_dates, ARRAY[]::text[]) AS attended_dates,
+         coalesce(array_length(att.attended_dates, 1), 0)::int AS attendance_count
+       FROM people p
+       LEFT JOIN compounds c ON c.id = p.compound_id
+       LEFT JOIN LATERAL (
+         SELECT pd.department_id, d.name AS department_name
+         FROM person_departments pd
+         JOIN departments d ON d.id = pd.department_id
+         WHERE pd.person_id = p.id AND pd.valid_to IS NULL AND d.is_active = true
+         LIMIT 1
+       ) dept ON true
+       LEFT JOIN LATERAL (
+         SELECT array_agg(DISTINCT dt ORDER BY dt DESC) AS attended_dates
+         FROM (
+           SELECT to_char((s.scheduled_start_at AT TIME ZONE 'Africa/Lagos')::date, 'YYYY-MM-DD') AS dt
+           FROM attendance_records a
+           JOIN services s ON s.id = a.service_id
+           WHERE a.person_id = p.id
+           UNION ALL
+           SELECT to_char(u.service_date, 'YYYY-MM-DD') AS dt
+           FROM sheet_upload_entries e
+           JOIN sheet_uploads u ON u.id = e.upload_id
+           WHERE e.person_id = p.id AND e.match_status IN ('MATCHED_EXISTING','ADDED_NEW')
+         ) d
+       ) att ON true
+       WHERE p.deleted_at IS NULL
+         AND ($1 = '' OR p.lifecycle_stage::text = $1)
+         AND ($2 = '' OR p.full_name_normalized ILIKE '%' || lower($2) || '%' OR p.member_code ILIKE '%' || $2 || '%')
+         AND ($3 = '' OR p.compound_id = $3::uuid)
+         AND ($4 = '' OR dept.department_id = $4::uuid)
+     ) sub
+     WHERE (
+       $5 = 'all'
+       OR ($5 = '2plus' AND sub.attendance_count >= 2)
+       OR ($5 = 'once' AND sub.attendance_count = 1)
+       OR ($5 = 'zero' AND sub.attendance_count = 0)
+     )
+     AND (
+       $6 = 'all'
+       OR ($6 = 'no_phone' AND sub.phone_e164 IS NULL)
+       OR ($6 = 'no_compound' AND sub.compound_id IS NULL)
+       OR ($6 = 'no_department' AND sub.department_id IS NULL)
+       OR ($6 = 'incomplete' AND (sub.phone_e164 IS NULL OR sub.compound_id IS NULL OR sub.department_id IS NULL OR sub.academic_level IS NULL))
+     )
+     ORDER BY sub.attendance_count DESC, sub.first_name ASC, sub.last_name ASC`,
+    [
+      validStage,
+      trimmedSearch,
+      validCompoundId,
+      validDeptId,
+      validAttendance,
+      validMissing,
+    ]
   )
 
   return result.rows.map(({ phone_e164, ...r }) => ({

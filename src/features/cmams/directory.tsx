@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Download,
   Pencil,
   Phone,
   Search,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react'
 import { api, getSession } from '@/lib/cmams-api'
 import { EditMemberDialog } from './edit-member-sheet'
+import { ExportMembersDialog } from './export-members-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -66,6 +68,7 @@ export function DirectoryPage() {
   const [page, setPage] = useState(1)
   const [selectedPerson, setSelectedPerson] = useState<Person | null>(null)
   const [editingPersonId, setEditingPersonId] = useState<string | null>(null)
+  const [exportOpen, setExportOpen] = useState(false)
 
   const session = useQuery({ queryKey: ['session'], queryFn: getSession })
   const isAdmin = session.data?.staff?.role === 'ADMIN'
@@ -160,6 +163,15 @@ export function DirectoryPage() {
                 </Button>
               )
             })}
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              onClick={() => setExportOpen(true)}
+            >
+              <Download className='size-3.5' />
+              Export Excel
+            </Button>
           </div>
         </div>
 
@@ -485,6 +497,12 @@ export function DirectoryPage() {
           }}
         />
       )}
+
+      <ExportMembersDialog
+        open={exportOpen}
+        onOpenChange={setExportOpen}
+        initialStage={stage}
+      />
     </ChurchPage>
   )
 }

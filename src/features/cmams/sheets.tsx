@@ -32,6 +32,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { ChurchPage } from './pages'
+import { ExportMembersDialog } from './export-members-dialog'
 import { QueryState } from './query-state'
 
 type ParsedRow = {
@@ -205,6 +206,7 @@ export function SheetUploadsPage() {
   const [windowDaysDraft, setWindowDays] = useState<string | undefined>(undefined)
 
   const [busy, setBusy] = useState(false)
+  const [exportOpen, setExportOpen] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
@@ -826,6 +828,16 @@ export function SheetUploadsPage() {
               <Download className='size-3.5' />
               Upload summary
             </Button>
+            <Button
+              type='button'
+              variant='default'
+              size='sm'
+              disabled={busy}
+              onClick={() => setExportOpen(true)}
+            >
+              <Download className='size-3.5' />
+              Filtered member export
+            </Button>
           </CardContent>
         </Card>
 
@@ -1004,6 +1016,7 @@ export function SheetUploadsPage() {
           </Card>
         )}
       </div>
+      <ExportMembersDialog open={exportOpen} onOpenChange={setExportOpen} />
     </ChurchPage>
   )
 }
