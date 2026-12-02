@@ -177,3 +177,217 @@ export async function resendWelcome(db: Db, id: string, actor: string, send: Sen
   if (!claimed.rows[0]) throw new SmsError('Only a message confirmed as failed can be resent', 409)
   return deliver(db, claimed.rows[0] as Job, send, actor)
 }
+
+const customAudienceSchema = z.enum([
+  'ALL',
+  'MEMBER',
+  'FIRST_TIMER',
+  'CONSISTENT',
+  'ONCE',
+])
+
+export type CustomSmsRecipient = {
+  id: string
+  member_code: string
+  first_name: string
+  last_name: string
+  phone: string
+  lifecycle_stage: string
+  attendance_count: number
+}
+
+export async function listCustomSmsRecipients(
+  db: Db,
+  audience: unknown,
+  search = ''
+): Promise<CustomSmsRecipient[]> {
+  const validAudience = customAudienceSchema.parse(audience)
+  const trimmedSearch = search.trim().slice(0, 80)
+
+  const result = await db.query<{
+    id: string
+    member_code: string
+    first_name: string
+    last_name: string
+    phone_e164: string
+    lifecycle_stage: string
+    attendance_count: number
+  }>(
+    `SELECT * FROM (
+       SELECT
+         p.id,
+         p.member_code,
+         p.first_name,
+         p.last_name,
+         p.phone_e164,
+         p.lifecycle_stage::text AS lifecycle_stage,
+         coalesce(array_length(att.attended_dates, 1), 0)::int AS attendance_count
+       FROM people p
+       LEFT JOIN LATERAL (
+         SELECT array_agg(DISTINCT dt) AS attended_dates
+         FROM (
+           SELECT to_char((s.scheduled_start_at AT TIME ZONE 'Africa/Lagos')::date, 'YYYY-MM-DD') AS dt
+           FROM attendance_records a
+           JOIN services s ON s.id = a.service_id
+           WHERE a.person_id = p.id
+           UNION ALL
+           SELECT to_char(u.service_date, 'YYYY-MM-DD') AS dt
+           FROM sheet_upload_entries e
+           JOIN sheet_uploads u ON u.id = e.upload_id
+           WHERE e.person_id = p.id AND e.match_status IN ('MATCHED_EXISTING','ADDED_NEW')
+         ) d
+       ) att ON true
+       WHERE p.deleted_at IS NULL
+         AND p.phone_e164 IS NOT NULL
+         AND p.lifecycle_stage NOT IN ('ARCHIVED', 'INACTIVE')
+         AND ($1 = '' OR p.full_name_normalized ILIKE '%' || lower($1) || '%' OR p.member_code ILIKE '%' || $1 || '%')
+     ) sub
+     WHERE (
+       $2 = 'ALL'
+       OR ($2 = 'MEMBER' AND sub.lifecycle_stage = 'MEMBER')
+       OR ($2 = 'FIRST_TIMER' AND sub.lifecycle_stage = 'FIRST_TIMER')
+       OR ($2 = 'CONSISTENT' AND sub.attendance_count >= 2)
+       OR ($2 = 'ONCE' AND sub.attendance_count = 1)
+     )
+     ORDER BY sub.first_name ASC, sub.last_name ASC`,
+    [trimmedSearch, validAudience]
+  )
+
+  return result.rows.map(({ phone_e164, ...r }) => ({
+    ...r,
+    phone: phone_e164,
+  }))
+}
+
+const customSmsInput = z
+  .object({
+    audience: customAudienceSchema.optional().default('ALL'),
+    personIds: z.array(z.uuid()).max(2000).optional(),
+    message: z.string().trim().min(1).max(1530),
+  })
+  .strict()
+  .refine((v) => !/\{(?!firstName\})[^{}]*\}/.test(v.message), {
+    path: ['message'],
+    message: 'Only {firstName} is supported as a placeholder',
+  })
+
+export async function sendCustomBulkSms(
+  db: Db,
+  input: unknown,
+  actorStaffId: string,
+  send: Sender
+) {
+  const data = customSmsInput.parse(input)
+  const settings = await getSmsSettings(db)
+  if (!settings.enabled) {
+    throw new SmsError('Live SMS is disabled in admin settings', 409)
+  }
+
+  let rows: Array<{ id: string; first_name: string; phone_e164: string }>
+  if (data.personIds && data.personIds.length > 0) {
+    rows = (
+      await db.query<{ id: string; first_name: string; phone_e164: string }>(
+        `SELECT id, first_name, phone_e164
+         FROM people
+         WHERE id = ANY($1::uuid[])
+           AND deleted_at IS NULL
+           AND phone_e164 IS NOT NULL
+           AND lifecycle_stage NOT IN ('ARCHIVED', 'INACTIVE')`,
+        [data.personIds]
+      )
+    ).rows
+  } else {
+    const recipients = await listCustomSmsRecipients(db, data.audience)
+    rows = recipients.map((r) => ({
+      id: r.id,
+      first_name: r.first_name,
+      phone_e164: r.phone,
+    }))
+  }
+
+  // Deduplicate by normalized phone so nobody is billed/messaged twice
+  const seenPhones = new Set<string>()
+  const targets: Array<{ personId: string; recipient: string; body: string }> = []
+  for (const r of rows) {
+    const normalized = normalizePhone(r.phone_e164)
+    if (!/^\+[1-9]\d{7,14}$/.test(normalized)) continue
+    const recipient = normalized.slice(1)
+    if (seenPhones.has(recipient)) continue
+    seenPhones.add(recipient)
+    const body = data.message
+      .replaceAll('{firstName}', r.first_name || 'Friend')
+      .trim()
+    if (!body || body.length > 1530) continue
+    targets.push({ personId: r.id, recipient, body })
+  }
+
+  if (targets.length === 0) {
+    throw new SmsError('No recipients with valid phone numbers matched', 400)
+  }
+
+  let sent = 0
+  let failed = 0
+  const batchSize = 10
+  for (let i = 0; i < targets.length; i += batchSize) {
+    const batch = targets.slice(i, i + batchSize)
+    await Promise.all(
+      batch.map(async (target) => {
+        const outboxRow = (
+          await db.query<{ id: string }>(
+            `INSERT INTO sms_outbox (kind, person_id, recipient, body, status, created_by_staff_id, claimed_at)
+             VALUES ('EVENT', $1, $2, $3, 'PROCESSING', $4, now())
+             RETURNING id`,
+            [target.personId, target.recipient, target.body, actorStaffId]
+          )
+        ).rows[0]
+
+        const outcome = await deliver(
+          db,
+          { id: outboxRow.id, recipient: target.recipient, body: target.body },
+          send,
+          actorStaffId
+        )
+        if (outcome === 'SENT') sent++
+        else failed++
+      })
+    )
+  }
+
+  await db.query(
+    `INSERT INTO audit_logs (actor_staff_id, action_type, target_entity, new_state)
+     VALUES ($1, 'CUSTOM_SMS_SENT', 'sms_outbox', jsonb_build_object('total', $2::int, 'sent', $3::int, 'failed', $4::int))`,
+    [actorStaffId, targets.length, sent, failed]
+  )
+
+  return { total: targets.length, sent, failed }
+}
+
+export async function sendAllHeldWelcome(
+  db: Db,
+  actorStaffId: string,
+  send: Sender
+) {
+  const settings = await getSmsSettings(db)
+  if (!settings.enabled) {
+    throw new SmsError('Live SMS is disabled in admin settings', 409)
+  }
+  const claimed = await db.query<Job>(
+    `UPDATE sms_outbox
+     SET status = 'PROCESSING', claimed_at = now()
+     WHERE kind = 'WELCOME' AND status = 'HELD'
+     RETURNING id, recipient, body`
+  )
+  let sent = 0
+  let failed = 0
+  for (let i = 0; i < claimed.rows.length; i += 5) {
+    const batch = claimed.rows.slice(i, i + 5)
+    const outcomes = await Promise.all(
+      batch.map((job) => deliver(db, job, send, actorStaffId))
+    )
+    for (const o of outcomes) {
+      if (o === 'SENT') sent++
+      else failed++
+    }
+  }
+  return { total: claimed.rows.length, sent, failed }
+}

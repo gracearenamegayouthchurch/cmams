@@ -1,12 +1,14 @@
-import { useState } from 'react'
+import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { RefreshCw, Send } from 'lucide-react'
+import { RefreshCw, Send, Users } from 'lucide-react'
 import { api } from '@/lib/cmams-api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
 import { ChurchPage } from './pages'
 
 type Settings = {
@@ -91,6 +93,31 @@ export function SmsPage() {
   } = current
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
+
+  const [composerOpen, setComposerOpen] = useState(false)
+  const [audience, setAudience] = useState<'ALL' | 'MEMBER' | 'FIRST_TIMER' | 'CONSISTENT' | 'ONCE'>('ALL')
+  const [recipientSearch, setRecipientSearch] = useState('')
+  const [customMessage, setCustomMessage] = useState('')
+  const [excludedIds, setExcludedIds] = useState<Set<string>>(new Set())
+
+  const customRecipients = useQuery({
+    queryKey: ['sms-custom-recipients', audience, recipientSearch],
+    queryFn: () =>
+      api<{
+        recipients: Array<{
+          id: string
+          member_code: string
+          first_name: string
+          last_name: string
+          phone: string
+          lifecycle_stage: string
+          attendance_count: number
+        }>
+      }>(
+        `/api/v1/sms/custom/recipients?audience=${audience}&q=${encodeURIComponent(recipientSearch)}`
+      ),
+    enabled: composerOpen,
+  })
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -193,12 +220,254 @@ export function SmsPage() {
     }
   }
 
+  async function sendAllHeld() {
+    const heldCount =
+      messages.data?.messages.filter((m) => m.status === 'HELD').length ?? 0
+    if (heldCount === 0) return
+    if (
+      !window.confirm(
+        `Send all ${heldCount} held welcome SMS messages now? This may incur charges.`
+      )
+    )
+      return
+    setBusy(true)
+    setNotice('')
+    try {
+      const res = await api<{ total: number; sent: number; failed: number }>(
+        '/api/v1/sms/welcome/send-all',
+        { method: 'POST', body: '{}' }
+      )
+      setNotice(
+        `Welcome queue sent: ${res.sent} accepted by provider, ${res.failed} failed/uncertain.`
+      )
+      await client.invalidateQueries({ queryKey: ['sms-welcome'] })
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Unable to send all held SMS')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function sendCustom(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const list = customRecipients.data?.recipients ?? []
+    const selectedIds = list
+      .filter((r) => !excludedIds.has(r.id))
+      .map((r) => r.id)
+    if (selectedIds.length === 0) {
+      setNotice('Select at least one recipient with a phone number.')
+      return
+    }
+    if (
+      !window.confirm(
+        `Send this SMS to ${selectedIds.length} ${selectedIds.length === 1 ? 'person' : 'people'}? This will incur SMS charges.`
+      )
+    )
+      return
+    setBusy(true)
+    setNotice('')
+    try {
+      const res = await api<{ total: number; sent: number; failed: number }>(
+        '/api/v1/sms/custom/send',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            audience,
+            personIds: selectedIds,
+            message: customMessage,
+          }),
+        }
+      )
+      setNotice(
+        `Custom SMS complete: ${res.sent} sent, ${res.failed} failed out of ${res.total}.`
+      )
+      setCustomMessage('')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Unable to send custom SMS')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const allRecipients = customRecipients.data?.recipients ?? []
+  const selectedRecipientCount = allRecipients.filter(
+    (r) => !excludedIds.has(r.id)
+  ).length
+  const heldMessagesCount =
+    messages.data?.messages.filter((m) => m.status === 'HELD').length ?? 0
+
   return (
     <ChurchPage
       title='SMS'
       description='Welcome messages, live-send controls, and provider delivery status.'
     >
       <div className='space-y-6'>
+        <Card>
+          <CardHeader>
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              <div>
+                <CardTitle className='flex items-center gap-2'>
+                  <Send className='size-4' />
+                  Send Custom / Bulk SMS
+                </CardTitle>
+                <CardDescription>
+                  Message members, first-timers, consistent attendees, or picked individuals.
+                </CardDescription>
+              </div>
+              <Button
+                type='button'
+                variant={composerOpen ? 'outline' : 'default'}
+                size='sm'
+                onClick={() => setComposerOpen((prev) => !prev)}
+              >
+                <Users className='size-3.5' />
+                {composerOpen ? 'Hide composer' : 'Compose SMS'}
+              </Button>
+            </div>
+          </CardHeader>
+          {composerOpen && (
+            <CardContent>
+              <form onSubmit={(e) => void sendCustom(e)} className='space-y-4'>
+                <div className='grid gap-3 sm:grid-cols-2'>
+                  <div className='space-y-1'>
+                    <Label htmlFor='custom-sms-audience'>Audience</Label>
+                    <select
+                      id='custom-sms-audience'
+                      className='flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs'
+                      value={audience}
+                      onChange={(e) => {
+                        setAudience(
+                          e.target.value as
+                            | 'ALL'
+                            | 'MEMBER'
+                            | 'FIRST_TIMER'
+                            | 'CONSISTENT'
+                            | 'ONCE'
+                        )
+                        setExcludedIds(new Set())
+                      }}
+                    >
+                      <option value='ALL'>All members &amp; first-timers</option>
+                      <option value='MEMBER'>Members only</option>
+                      <option value='FIRST_TIMER'>First-timers only</option>
+                      <option value='CONSISTENT'>Consistent (2+ services)</option>
+                      <option value='ONCE'>Came once (1 service)</option>
+                    </select>
+                  </div>
+                  <div className='space-y-1'>
+                    <Label htmlFor='custom-sms-search'>Filter recipients</Label>
+                    <Input
+                      id='custom-sms-search'
+                      placeholder='Search name or code…'
+                      value={recipientSearch}
+                      onChange={(e) => setRecipientSearch(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className='space-y-1.5'>
+                  <div className='flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground'>
+                    <span>
+                      {customRecipients.isPending
+                        ? 'Loading recipients…'
+                        : `${selectedRecipientCount} of ${allRecipients.length} selected`}
+                    </span>
+                    <div className='flex gap-2'>
+                      <button
+                        type='button'
+                        className='underline hover:text-foreground'
+                        onClick={() => setExcludedIds(new Set())}
+                      >
+                        Select all
+                      </button>
+                      <button
+                        type='button'
+                        className='underline hover:text-foreground'
+                        onClick={() =>
+                          setExcludedIds(new Set(allRecipients.map((r) => r.id)))
+                        }
+                      >
+                        Clear all
+                      </button>
+                    </div>
+                  </div>
+                  <div className='max-h-48 divide-y overflow-auto rounded-md border'>
+                    {allRecipients.map((r) => {
+                      const checked = !excludedIds.has(r.id)
+                      return (
+                        <label
+                          key={r.id}
+                          className='flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-muted/40'
+                        >
+                          <span className='flex items-center gap-2'>
+                            <Checkbox
+                              checked={checked}
+                              onCheckedChange={(val) => {
+                                setExcludedIds((prev) => {
+                                  const next = new Set(prev)
+                                  if (val) next.delete(r.id)
+                                  else next.add(r.id)
+                                  return next
+                                })
+                              }}
+                            />
+                            <span className='font-medium'>
+                              {r.first_name} {r.last_name}
+                            </span>
+                            <span className='font-mono text-muted-foreground'>
+                              {r.member_code}
+                            </span>
+                          </span>
+                          <span className='font-mono text-muted-foreground'>
+                            {r.phone}
+                          </span>
+                        </label>
+                      )
+                    })}
+                    {!customRecipients.isPending && allRecipients.length === 0 && (
+                      <p className='p-3 text-xs text-muted-foreground'>
+                        No recipients with phone numbers matched.
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className='space-y-1'>
+                  <Label htmlFor='custom-sms-body'>Message</Label>
+                  <Textarea
+                    id='custom-sms-body'
+                    rows={3}
+                    maxLength={1530}
+                    required
+                    placeholder='Hello {firstName}, we are excited to see you this Sunday at GAMYC!'
+                    value={customMessage}
+                    onChange={(e) => setCustomMessage(e.target.value)}
+                  />
+                  <p className='text-xs text-muted-foreground'>
+                    {customMessage.length} / 1530 characters · Use{' '}
+                    <code>{'{firstName}'}</code> to personalize.
+                  </p>
+                </div>
+
+                <Button
+                  type='submit'
+                  disabled={
+                    busy ||
+                    !settings.data?.settings.enabled ||
+                    !settings.data?.providerConfigured ||
+                    selectedRecipientCount === 0 ||
+                    !customMessage.trim()
+                  }
+                >
+                  <Send className='size-4' />
+                  Send SMS to {selectedRecipientCount}{' '}
+                  {selectedRecipientCount === 1 ? 'person' : 'people'}
+                </Button>
+              </form>
+            </CardContent>
+          )}
+        </Card>
+
         <Card>
           <CardHeader>
             <CardTitle>First-timer welcome SMS</CardTitle>
@@ -329,7 +598,24 @@ export function SmsPage() {
 
         <Card>
           <CardHeader>
-            <CardTitle>Recent welcome messages</CardTitle>
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              <CardTitle>Recent welcome messages</CardTitle>
+              {heldMessagesCount > 0 && (
+                <Button
+                  type='button'
+                  size='sm'
+                  disabled={
+                    busy ||
+                    !settings.data?.settings.enabled ||
+                    !settings.data?.providerConfigured
+                  }
+                  onClick={() => void sendAllHeld()}
+                >
+                  <Send className='size-3.5' />
+                  Send all held ({heldMessagesCount})
+                </Button>
+              )}
+            </div>
           </CardHeader>
           <CardContent className='space-y-3'>
             {messages.isPending ? (

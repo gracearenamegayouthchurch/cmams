@@ -54,7 +54,7 @@ import {
   dashboardTrend,
 } from './reports.js'
 import { analyticsReport } from './analytics.js'
-import { getSmsSettings, listWelcomeMessages, processSmsOutbox, refreshDelivery, resendWelcome, sendImmediateWelcome, sendManualWelcome, SmsError, updateSmsSettings } from './sms.js'
+import { getSmsSettings, listCustomSmsRecipients, listWelcomeMessages, processSmsOutbox, refreshDelivery, resendWelcome, sendAllHeldWelcome, sendCustomBulkSms, sendImmediateWelcome, sendManualWelcome, SmsError, updateSmsSettings } from './sms.js'
 import { fetchDeliveryStatus, sendBulkSms, smsConfigured } from './sms-provider.js'
 import {
   commitSheetUpload,
@@ -235,6 +235,19 @@ export async function handleApi(request: Request): Promise<Response> {
       }
       if (path === '/api/v1/sms/welcome' && method === 'GET')
         return json({ messages: await listWelcomeMessages(getDb()) })
+      if (path === '/api/v1/sms/welcome/send-all' && method === 'POST') {
+        if (!smsConfigured()) return json({ error: 'Provider not configured' }, 503)
+        return json(await sendAllHeldWelcome(getDb(), staff.id, sendBulkSms))
+      }
+      if (path === '/api/v1/sms/custom/recipients' && method === 'GET') {
+        const audience = url.searchParams.get('audience') ?? 'ALL'
+        const q = url.searchParams.get('q') ?? ''
+        return json({ recipients: await listCustomSmsRecipients(getDb(), audience, q) })
+      }
+      if (path === '/api/v1/sms/custom/send' && method === 'POST') {
+        if (!smsConfigured()) return json({ error: 'Provider not configured' }, 503)
+        return json(await sendCustomBulkSms(getDb(), await request.json(), staff.id, sendBulkSms))
+      }
       const sendMatch = path.match(/^\/api\/v1\/sms\/welcome\/([0-9a-f-]{36})\/send$/i)
       if (sendMatch && method === 'POST') {
         if (!smsConfigured()) return json({ error: 'Provider not configured' }, 503)
