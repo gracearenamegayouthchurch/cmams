@@ -69,12 +69,15 @@ export async function queueWelcome(client: SmsClient, personId: string, phone: s
 }
 
 export async function listWelcomeMessages(db: Db) {
-  const result = await db.query(`SELECT o.id,o.person_id,p.first_name,p.last_name,o.recipient,o.body,o.status,
-    o.delivery_state,o.provider_status,o.delivery_checked_at,o.due_at,o.created_at,o.failure_reason,o.provider_id,
+  const result = await db.query(`SELECT o.id,o.kind,o.person_id,p.member_code,p.first_name,p.last_name,o.recipient,o.body,o.status,
+    o.delivery_state,o.provider_status,o.delivery_checked_at,o.due_at,o.created_at,o.finished_at,o.failure_reason,o.provider_id,
+    s.full_name AS sent_by_name,
     COALESCE((SELECT json_agg(json_build_object('outcome',a.outcome,'attempted_at',a.attempted_at,'failure_reason',a.failure_reason)
       ORDER BY a.attempted_at DESC) FROM sms_attempts a WHERE a.outbox_id=o.id),'[]'::json) AS attempts
-    FROM sms_outbox o JOIN people p ON p.id=o.person_id
-    WHERE o.kind='WELCOME' ORDER BY o.created_at DESC LIMIT 100`)
+    FROM sms_outbox o
+    JOIN people p ON p.id=o.person_id
+    LEFT JOIN staff_users s ON s.id=o.created_by_staff_id
+    ORDER BY o.created_at DESC LIMIT 200`)
   return result.rows
 }
 
@@ -144,7 +147,7 @@ export async function processSmsOutbox(db: Db, send: Sender) {
 
 export async function refreshDelivery(db: Db, id: string, lookup: (providerId: string) => Promise<string>) {
   const jobId = z.uuid().parse(id)
-  const found = await db.query('SELECT provider_id FROM sms_outbox WHERE id=$1 AND kind=$2', [jobId, 'WELCOME'])
+  const found = await db.query('SELECT provider_id FROM sms_outbox WHERE id=$1', [jobId])
   if (!found.rows[0]) throw new SmsError('Message not found', 404)
   const providerId = found.rows[0].provider_id as string | null
   if (!providerId) throw new SmsError('No provider message to check yet', 409)

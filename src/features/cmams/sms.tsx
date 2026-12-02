@@ -25,6 +25,8 @@ type Attempt = {
 }
 type Message = {
   id: string
+  kind?: string
+  member_code?: string
   first_name: string
   last_name: string
   recipient: string
@@ -34,6 +36,9 @@ type Message = {
   provider_status: string | null
   delivery_checked_at: string | null
   due_at: string | null
+  created_at?: string
+  finished_at?: string | null
+  sent_by_name?: string | null
   failure_reason: string | null
   provider_id: string | null
   attempts: Attempt[]
@@ -99,6 +104,8 @@ export function SmsPage() {
   const [recipientSearch, setRecipientSearch] = useState('')
   const [customMessage, setCustomMessage] = useState('')
   const [excludedIds, setExcludedIds] = useState<Set<string>>(new Set())
+  const [historyFilter, setHistoryFilter] = useState<'ALL' | 'CUSTOM' | 'WELCOME' | 'HELD' | 'SENT' | 'FAILED'>('ALL')
+  const [historySearch, setHistorySearch] = useState('')
 
   const customRecipients = useQuery({
     queryKey: ['sms-custom-recipients', audience, recipientSearch],
@@ -282,6 +289,7 @@ export function SmsPage() {
         `Custom SMS complete: ${res.sent} sent, ${res.failed} failed out of ${res.total}.`
       )
       setCustomMessage('')
+      await client.invalidateQueries({ queryKey: ['sms-welcome'] })
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Unable to send custom SMS')
     } finally {
@@ -293,8 +301,36 @@ export function SmsPage() {
   const selectedRecipientCount = allRecipients.filter(
     (r) => !excludedIds.has(r.id)
   ).length
-  const heldMessagesCount =
-    messages.data?.messages.filter((m) => m.status === 'HELD').length ?? 0
+  const allOutbox = messages.data?.messages ?? []
+  const heldMessagesCount = allOutbox.filter((m) => m.status === 'HELD').length
+  const sentMessagesCount = allOutbox.filter((m) => m.status === 'SENT').length
+  const deliveredMessagesCount = allOutbox.filter(
+    (m) => m.delivery_state === 'DELIVERED'
+  ).length
+  const failedMessagesCount = allOutbox.filter(
+    (m) => m.status === 'FAILED' || m.delivery_state === 'FAILED'
+  ).length
+
+  const filteredOutbox = allOutbox.filter((m) => {
+    if (historyFilter === 'CUSTOM' && m.kind !== 'EVENT') return false
+    if (historyFilter === 'WELCOME' && m.kind && m.kind !== 'WELCOME') return false
+    if (historyFilter === 'HELD' && m.status !== 'HELD') return false
+    if (historyFilter === 'SENT' && m.status !== 'SENT') return false
+    if (
+      historyFilter === 'FAILED' &&
+      m.status !== 'FAILED' &&
+      m.delivery_state !== 'FAILED'
+    )
+      return false
+    const q = historySearch.trim().toLowerCase()
+    if (!q) return true
+    return (
+      `${m.first_name} ${m.last_name}`.toLowerCase().includes(q) ||
+      m.recipient.includes(q) ||
+      (m.member_code ?? '').toLowerCase().includes(q) ||
+      m.body.toLowerCase().includes(q)
+    )
+  })
 
   return (
     <ChurchPage
@@ -302,6 +338,41 @@ export function SmsPage() {
       description='Welcome messages, live-send controls, and provider delivery status.'
     >
       <div className='space-y-6'>
+        <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
+          <Card>
+            <CardContent className='pt-5'>
+              <p className='text-xs text-muted-foreground'>Sent messages</p>
+              <p className='mt-1 text-2xl font-semibold tabular-nums'>
+                {sentMessagesCount}
+              </p>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className='pt-5'>
+              <p className='text-xs text-muted-foreground'>Delivered messages</p>
+              <p className='mt-1 text-2xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400'>
+                {deliveredMessagesCount}
+              </p>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className='pt-5'>
+              <p className='text-xs text-muted-foreground'>Held / Queued</p>
+              <p className='mt-1 text-2xl font-semibold tabular-nums text-amber-600 dark:text-amber-400'>
+                {heldMessagesCount}
+              </p>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className='pt-5'>
+              <p className='text-xs text-muted-foreground'>Delivery errors</p>
+              <p className='mt-1 text-2xl font-semibold tabular-nums text-destructive'>
+                {failedMessagesCount}
+              </p>
+            </CardContent>
+          </Card>
+        </div>
+
         <Card>
           <CardHeader>
             <div className='flex flex-wrap items-center justify-between gap-2'>
@@ -597,9 +668,14 @@ export function SmsPage() {
         </Card>
 
         <Card>
-          <CardHeader>
+          <CardHeader className='space-y-3'>
             <div className='flex flex-wrap items-center justify-between gap-2'>
-              <CardTitle>Recent welcome messages</CardTitle>
+              <div>
+                <CardTitle>SMS History &amp; Outbox</CardTitle>
+                <CardDescription>
+                  Track every welcome and custom SMS sent, delivery status, and sender details.
+                </CardDescription>
+              </div>
               {heldMessagesCount > 0 && (
                 <Button
                   type='button'
@@ -616,34 +692,83 @@ export function SmsPage() {
                 </Button>
               )}
             </div>
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              <div className='flex flex-wrap gap-1.5'>
+                {(
+                  [
+                    ['ALL', 'All'],
+                    ['CUSTOM', 'Custom / Bulk'],
+                    ['WELCOME', 'Welcome'],
+                    ['HELD', `Held (${heldMessagesCount})`],
+                    ['SENT', `Sent (${sentMessagesCount})`],
+                    ['FAILED', `Errors (${failedMessagesCount})`],
+                  ] as const
+                ).map(([key, label]) => (
+                  <Button
+                    key={key}
+                    type='button'
+                    size='sm'
+                    variant={historyFilter === key ? 'default' : 'outline'}
+                    onClick={() => setHistoryFilter(key)}
+                  >
+                    {label}
+                  </Button>
+                ))}
+              </div>
+              <Input
+                className='max-w-xs'
+                placeholder='Search recipient, phone, or text…'
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+              />
+            </div>
           </CardHeader>
           <CardContent className='space-y-3'>
             {messages.isPending ? (
-              <p>Loading welcome messages…</p>
+              <p>Loading SMS history…</p>
             ) : messages.error ? (
               <p role='alert'>Unable to load messages.</p>
             ) : (
               messages.data &&
-              (messages.data.messages.length === 0 ? (
+              (filteredOutbox.length === 0 ? (
                 <p className='text-sm text-muted-foreground'>
-                  No welcome messages yet.
+                  {allOutbox.length === 0
+                    ? 'No welcome messages yet.'
+                    : 'No messages match this filter.'}
                 </p>
               ) : (
-                messages.data.messages.map((message) => {
+                filteredOutbox.map((message) => {
                   const lastAttempt = message.attempts[0]
+                  const isCustom = message.kind === 'EVENT'
                   return (
                     <div
                       className='rounded-md border p-3 text-sm'
                       key={message.id}
                     >
-                      <div className='flex flex-wrap items-center gap-2'>
-                        <p className='font-medium'>
-                          {message.first_name} {message.last_name}
-                        </p>
-                        <Badge variant='outline'>{message.status}</Badge>
-                        <Badge variant={deliveryBadge(message.delivery_state)}>
-                          {deliveryLabel(message.delivery_state)}
-                        </Badge>
+                      <div className='flex flex-wrap items-center justify-between gap-2'>
+                        <div className='flex flex-wrap items-center gap-2'>
+                          <p className='font-medium'>
+                            {message.first_name} {message.last_name}
+                          </p>
+                          {message.member_code && (
+                            <span className='font-mono text-xs text-muted-foreground'>
+                              {message.member_code}
+                            </span>
+                          )}
+                          <Badge variant={isCustom ? 'default' : 'secondary'}>
+                            {isCustom ? 'Custom / Bulk' : 'Welcome'}
+                          </Badge>
+                          <Badge variant='outline'>{message.status}</Badge>
+                          <Badge variant={deliveryBadge(message.delivery_state)}>
+                            {deliveryLabel(message.delivery_state)}
+                          </Badge>
+                        </div>
+                        {message.created_at && (
+                          <span className='text-xs text-muted-foreground'>
+                            {lagosDateTime(message.created_at)} WAT
+                            {message.sent_by_name ? ` · by ${message.sent_by_name}` : ''}
+                          </span>
+                        )}
                       </div>
                       <p className='mt-1'>
                         {message.recipient} · {message.body}
