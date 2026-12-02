@@ -25,8 +25,26 @@ export async function sendBulkSms(to: string, body: string, fetcher: Fetcher = f
       body: JSON.stringify({ from, to, body }),
       signal: controller.signal,
     })
-    const result = await response.json() as { status?: string; code?: string; data?: { message_id?: string } }
-    if (!response.ok || result.status !== 'success') throw new SmsError('Provider rejected message', [400, 409, 422].includes(response.status) ? 422 : 503)
+    const result = (await response.json().catch(() => ({}))) as {
+      status?: string
+      code?: string
+      message?: string
+      error?: string | { message?: string }
+      data?: { message_id?: string; message?: string }
+    }
+    if (!response.ok || result.status !== 'success') {
+      const detail =
+        result.message ||
+        result.data?.message ||
+        (typeof result.error === 'string'
+          ? result.error
+          : result.error?.message) ||
+        (result.code ? `Code ${result.code}` : `HTTP ${response.status}`)
+      throw new SmsError(
+        `Provider rejected message (${detail})`.slice(0, 240),
+        [400, 409, 422].includes(response.status) ? 422 : 503
+      )
+    }
     return { id: result.data?.message_id }
   } finally { clearTimeout(timeout) }
 }

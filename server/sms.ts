@@ -98,7 +98,9 @@ async function deliver(db: Db, job: Job, send: Sender, actor: string | null = nu
   } catch (error) {
     // A timeout or transport error may mean the provider accepted the SMS: never automatically resend.
     const rejected = error instanceof SmsError && error.status === 422
-    const reason = rejected ? 'Provider rejected message' : 'Delivery outcome unknown; review provider dashboard'
+    const reason = rejected
+      ? error.message || 'Provider rejected message'
+      : 'Delivery outcome unknown; review provider dashboard'
     await recordAttempt(db, job, actor, rejected ? 'FAILED' : 'UNCERTAIN', undefined, reason)
     await db.query("UPDATE sms_outbox SET status=$2,failure_reason=$3,delivery_state=$4,finished_at=now() WHERE id=$1 AND status='PROCESSING'",
       [job.id, rejected ? 'FAILED' : 'UNCERTAIN', reason, rejected ? 'FAILED' : 'PENDING'])
