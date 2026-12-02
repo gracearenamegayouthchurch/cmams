@@ -170,14 +170,17 @@ export async function resendWelcome(db: Db, id: string, actor: string, send: Sen
   const settings = await getSmsSettings(db)
   if (!settings.enabled) throw new SmsError('Live SMS is disabled in admin settings', 409)
   const found = await db.query(`SELECT id,recipient,body,status,delivery_state,provider_id FROM sms_outbox
-    WHERE id=$1 AND kind='WELCOME'`, [jobId])
+    WHERE id=$1`, [jobId])
   const job = found.rows[0] as (Job & { status: string; delivery_state: DeliveryState }) | undefined
   if (!job) throw new SmsError('Message not found', 404)
-  if (job.status !== 'SENT' || job.delivery_state !== 'FAILED')
+  const canResend =
+    job.status === 'FAILED' ||
+    (job.status === 'SENT' && job.delivery_state === 'FAILED')
+  if (!canResend)
     throw new SmsError('Only a message confirmed as failed can be resent', 409)
   // Claim atomically so two admins cannot both pay for the same resend.
   const claimed = await db.query(`UPDATE sms_outbox SET status='PROCESSING',claimed_at=now(),failure_reason=NULL
-    WHERE id=$1 AND kind='WELCOME' AND status='SENT' AND delivery_state='FAILED'
+    WHERE id=$1 AND (status='FAILED' OR (status='SENT' AND delivery_state='FAILED'))
     RETURNING id,recipient,body`, [jobId])
   if (!claimed.rows[0]) throw new SmsError('Only a message confirmed as failed can be resent', 409)
   return deliver(db, claimed.rows[0] as Job, send, actor)

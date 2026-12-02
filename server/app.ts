@@ -55,7 +55,7 @@ import {
 } from './reports.js'
 import { analyticsReport } from './analytics.js'
 import { getSmsSettings, listCustomSmsRecipients, listWelcomeMessages, processSmsOutbox, refreshDelivery, resendWelcome, sendAllHeldWelcome, sendCustomBulkSms, sendImmediateWelcome, sendManualWelcome, SmsError, updateSmsSettings } from './sms.js'
-import { fetchDeliveryStatus, sendBulkSms, smsConfigured } from './sms-provider.js'
+import { fetchDeliveryStatus, fetchProviderBalance, sendBulkSms, smsConfigured } from './sms-provider.js'
 import {
   commitSheetUpload,
   getSheetRetentionReport,
@@ -224,8 +224,19 @@ export async function handleApi(request: Request): Promise<Response> {
     if (staff.must_change_password) return json({ error: 'Change your temporary password to continue', code: 'PASSWORD_CHANGE_REQUIRED' }, 403)
     if (path.startsWith('/api/v1/sms/')) {
       if (staff.role !== 'ADMIN') return json({ error: 'Action not permitted' }, 403)
-      if (path === '/api/v1/sms/settings' && method === 'GET')
-        return json({ settings: await getSmsSettings(getDb()), providerConfigured: smsConfigured(), schedulerConfigured: !!process.env.SMS_WORKER_SECRET })
+      if (path === '/api/v1/sms/settings' && method === 'GET') {
+        const [settingsData, balance] = await Promise.all([
+          getSmsSettings(getDb()),
+          smsConfigured() ? fetchProviderBalance() : Promise.resolve(null),
+        ])
+        return json({
+          settings: settingsData,
+          providerConfigured: smsConfigured(),
+          schedulerConfigured: !!process.env.SMS_WORKER_SECRET,
+          senderId: process.env.BULKSMS_SENDER_ID ?? null,
+          balance,
+        })
+      }
       if (path === '/api/v1/sms/settings' && method === 'PATCH')
       {
         const input = await request.json() as { enabled?: boolean }

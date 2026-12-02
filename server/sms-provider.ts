@@ -74,3 +74,29 @@ export async function fetchDeliveryStatus(providerId: string, fetcher: Fetcher =
     return statuses[0]
   } finally { clearTimeout(timeout) }
 }
+
+export async function fetchProviderBalance(fetcher: Fetcher = fetch): Promise<string | null> {
+  const token = process.env.BULKSMS_API_TOKEN
+  if (!token) return null
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 4000)
+  try {
+    const response = await fetcher('https://www.bulksmsnigeria.com/api/v2/balance', {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      signal: controller.signal,
+    })
+    if (!response.ok) return null
+    const result = (await response.json().catch(() => ({}))) as {
+      data?: { balance?: string | number; currency?: string }
+      balance?: string | number
+    }
+    const val = result.data?.balance ?? result.balance
+    if (val === undefined || val === null) return null
+    const currency = result.data?.currency ?? 'NGN'
+    return `${currency} ${val}`
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timeout)
+  }
+}

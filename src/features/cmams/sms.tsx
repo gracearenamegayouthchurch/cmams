@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { RefreshCw, Send, Users } from 'lucide-react'
+import * as XLSX from 'xlsx'
+import { Download, RefreshCw, Send, Users } from 'lucide-react'
 import { api } from '@/lib/cmams-api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -67,6 +68,25 @@ function lagosDateTime(iso: string): string {
   })
 }
 
+const QUICK_TEMPLATES = [
+  {
+    label: 'Sunday reminder',
+    text: "Hello {firstName}, we're excited to worship with you this Sunday at GAMYC! Service starts at 8:00 AM. Invite a friend!",
+  },
+  {
+    label: 'First-timer follow-up',
+    text: 'Hello {firstName}, thank you for worshipping with us at GAMYC! We would love to see you again this Sunday.',
+  },
+  {
+    label: 'We missed you',
+    text: "Hello {firstName}, we missed you in church recently and we're praying for you. Hope to see you this Sunday at GAMYC!",
+  },
+  {
+    label: 'Midweek / Cell',
+    text: 'Hello {firstName}, reminder about our midweek fellowship and cell meeting. God bless you!',
+  },
+] as const
+
 export function SmsPage() {
   const client = useQueryClient()
   const settings = useQuery({
@@ -76,6 +96,8 @@ export function SmsPage() {
         settings: Settings
         providerConfigured: boolean
         schedulerConfigured: boolean
+        senderId?: string | null
+        balance?: string | null
       }>('/api/v1/sms/settings'),
   })
   const messages = useQuery({
@@ -298,9 +320,32 @@ export function SmsPage() {
   }
 
   const allRecipients = customRecipients.data?.recipients ?? []
-  const selectedRecipientCount = allRecipients.filter(
-    (r) => !excludedIds.has(r.id)
-  ).length
+  const selectedRecipients = allRecipients.filter((r) => !excludedIds.has(r.id))
+  const selectedRecipientCount = selectedRecipients.length
+  const firstPreviewRecipient = selectedRecipients[0]
+  const smsSegmentsPerRecipient = customMessage.trim()
+    ? Math.max(1, Math.ceil(customMessage.trim().length / 160))
+    : 0
+
+  function exportSmsHistory() {
+    if (filteredOutbox.length === 0) return
+    const rows = filteredOutbox.map((m) => ({
+      Recipient: `${m.first_name} ${m.last_name}`.trim(),
+      Code: m.member_code ?? '',
+      Phone: m.recipient,
+      Type: m.kind === 'EVENT' ? 'Custom / Bulk' : 'Welcome',
+      Status: m.status,
+      Delivery: deliveryLabel(m.delivery_state),
+      'Sent By': m.sent_by_name ?? '',
+      Date: m.created_at ? lagosDateTime(m.created_at) : '',
+      Message: m.body,
+      'Failure Reason': m.failure_reason ?? '',
+    }))
+    const ws = XLSX.utils.json_to_sheet(rows)
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, ws, 'SMS History')
+    XLSX.writeFile(wb, `GAMYC-SMS-History-${new Date().toISOString().slice(0, 10)}.xlsx`)
+  }
   const allOutbox = messages.data?.messages ?? []
   const heldMessagesCount = allOutbox.filter((m) => m.status === 'HELD').length
   const sentMessagesCount = allOutbox.filter((m) => m.status === 'SENT').length
@@ -338,7 +383,7 @@ export function SmsPage() {
       description='Welcome messages, live-send controls, and provider delivery status.'
     >
       <div className='space-y-6'>
-        <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
+        <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-5'>
           <Card>
             <CardContent className='pt-5'>
               <p className='text-xs text-muted-foreground'>Sent messages</p>
@@ -368,6 +413,16 @@ export function SmsPage() {
               <p className='text-xs text-muted-foreground'>Delivery errors</p>
               <p className='mt-1 text-2xl font-semibold tabular-nums text-destructive'>
                 {failedMessagesCount}
+              </p>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className='pt-5'>
+              <p className='text-xs text-muted-foreground'>
+                Wallet {settings.data?.senderId ? `· ${settings.data.senderId}` : ''}
+              </p>
+              <p className='mt-1 text-lg font-semibold tabular-nums'>
+                {settings.data?.balance ?? (settings.data?.providerConfigured ? 'Connected' : 'Not set')}
               </p>
             </CardContent>
           </Card>
@@ -503,8 +558,24 @@ export function SmsPage() {
                   </div>
                 </div>
 
-                <div className='space-y-1'>
-                  <Label htmlFor='custom-sms-body'>Message</Label>
+                <div className='space-y-1.5'>
+                  <div className='flex flex-wrap items-center justify-between gap-2'>
+                    <Label htmlFor='custom-sms-body'>Message</Label>
+                    <div className='flex flex-wrap gap-1.5'>
+                      {QUICK_TEMPLATES.map((tpl) => (
+                        <Button
+                          key={tpl.label}
+                          type='button'
+                          size='sm'
+                          variant='outline'
+                          className='h-7 px-2 text-xs'
+                          onClick={() => setCustomMessage(tpl.text)}
+                        >
+                          {tpl.label}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
                   <Textarea
                     id='custom-sms-body'
                     rows={3}
@@ -514,10 +585,34 @@ export function SmsPage() {
                     value={customMessage}
                     onChange={(e) => setCustomMessage(e.target.value)}
                   />
-                  <p className='text-xs text-muted-foreground'>
-                    {customMessage.length} / 1530 characters · Use{' '}
-                    <code>{'{firstName}'}</code> to personalize.
-                  </p>
+                  <div className='flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground'>
+                    <span>
+                      {customMessage.length} / 1530 chars ·{' '}
+                      <strong>{smsSegmentsPerRecipient}</strong> SMS{' '}
+                      {smsSegmentsPerRecipient === 1 ? 'page' : 'pages'} per person
+                      {selectedRecipientCount > 0 && smsSegmentsPerRecipient > 0
+                        ? ` (~${selectedRecipientCount * smsSegmentsPerRecipient} total segments)`
+                        : ''}
+                    </span>
+                    <span>
+                      Use <code>{'{firstName}'}</code> to personalize.
+                    </span>
+                  </div>
+                  {customMessage.trim() && firstPreviewRecipient && (
+                    <div className='rounded-md border bg-muted/40 p-2.5 text-xs'>
+                      <span className='font-semibold text-muted-foreground'>
+                        Preview for {firstPreviewRecipient.first_name}:{' '}
+                      </span>
+                      <span>
+                        {customMessage
+                          .replaceAll(
+                            '{firstName}',
+                            firstPreviewRecipient.first_name || 'Friend'
+                          )
+                          .trim()}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <Button
@@ -676,21 +771,34 @@ export function SmsPage() {
                   Track every welcome and custom SMS sent, delivery status, and sender details.
                 </CardDescription>
               </div>
-              {heldMessagesCount > 0 && (
-                <Button
-                  type='button'
-                  size='sm'
-                  disabled={
-                    busy ||
-                    !settings.data?.settings.enabled ||
-                    !settings.data?.providerConfigured
-                  }
-                  onClick={() => void sendAllHeld()}
-                >
-                  <Send className='size-3.5' />
-                  Send all held ({heldMessagesCount})
-                </Button>
-              )}
+              <div className='flex flex-wrap gap-2'>
+                {filteredOutbox.length > 0 && (
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    onClick={exportSmsHistory}
+                  >
+                    <Download className='size-3.5' />
+                    Export Excel
+                  </Button>
+                )}
+                {heldMessagesCount > 0 && (
+                  <Button
+                    type='button'
+                    size='sm'
+                    disabled={
+                      busy ||
+                      !settings.data?.settings.enabled ||
+                      !settings.data?.providerConfigured
+                    }
+                    onClick={() => void sendAllHeld()}
+                  >
+                    <Send className='size-3.5' />
+                    Send all held ({heldMessagesCount})
+                  </Button>
+                )}
+              </div>
             </div>
             <div className='flex flex-wrap items-center justify-between gap-2'>
               <div className='flex flex-wrap gap-1.5'>
@@ -832,8 +940,9 @@ export function SmsPage() {
                               Refresh status
                             </Button>
                           )}
-                        {message.status === 'SENT' &&
-                          message.delivery_state === 'FAILED' && (
+                        {(message.status === 'FAILED' ||
+                          (message.status === 'SENT' &&
+                            message.delivery_state === 'FAILED')) && (
                             <Button
                               type='button'
                               size='sm'
