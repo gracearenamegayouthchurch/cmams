@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type pg from 'pg'
-import { maskPhone, type StaffRole } from './rbac.js'
+import { type StaffRole } from './rbac.js'
 import { queueWelcome } from './sms.js'
 import { normalizePhone } from './phone.js'
 import { isValidHostelName } from './hostel-locations.js'
@@ -343,7 +343,7 @@ export async function listPeoplePaginated(
       ...row
     }: Record<string, unknown> & { phone_e164: string | null }) => ({
       ...row,
-      phone: maskPhone(phone_e164),
+      phone: phone_e164,
     })
   )
 
@@ -419,7 +419,7 @@ export async function getPersonAttendanceHistory(
   return {
     person: {
       ...rest,
-      phone: maskPhone(phone_e164),
+      phone: phone_e164,
     },
     history: historyResult.rows,
   }
@@ -592,7 +592,7 @@ export async function listFirstTimers(
       ...row
     }: Record<string, unknown> & { phone_e164: string | null }) => ({
       ...row,
-      phone: maskPhone(phone_e164),
+      phone: phone_e164,
     })
   )
 
@@ -699,7 +699,7 @@ export async function getPersonDetail(
   if (!row) return null
   return {
     ...row,
-    phone: maskPhone(row.phone_e164),
+    phone: row.phone_e164,
   }
 }
 
@@ -975,6 +975,6 @@ export async function exportPeopleForSheet(
 
   return result.rows.map(({ phone_e164, ...r }) => ({
     ...r,
-    phone: maskPhone(phone_e164) ?? '',
+    phone: phone_e164 ?? '',
   }))
 }

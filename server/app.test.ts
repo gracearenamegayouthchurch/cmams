@@ -757,7 +757,7 @@ describe('API boundary', () => {
     )
     expect(histRes.status).toBe(200)
     expect(await histRes.json()).toMatchObject({
-      person: { member_code: 'CM-1001', phone: '+234803*****92' },
+      person: { member_code: 'CM-1001', phone: '+2348031234592' },
       history: [
         { service_name: 'Sunday Service', checkin_method: 'QR_CAMERA' },
       ],

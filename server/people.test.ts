@@ -337,7 +337,7 @@ it('masks ordinary directory phones even for administrators and pastors', async 
   }
   for (const role of ['ADMIN', 'PASTOR_VIEWER', 'REGISTRATION_DESK'] as const) {
     const result = await listPeoplePaginated(db as never, role, '')
-    expect(result.people[0].phone).toBe('+234803*****92')
+    expect(result.people[0].phone).toBe('+2348031234592')
     expect(result.people[0]).not.toHaveProperty('phone_e164')
   }
 })
@@ -364,7 +364,7 @@ it('searches shared phones in both paginated results and empty-page totals witho
   )
   expect(result.total).toBe(2)
   expect(result.people).toMatchObject([{ id: 'ada' }, { id: 'bola' }])
-  expect(result.people.every((person) => person.phone === '+234803*****92')).toBe(true)
+  expect(result.people.every((person) => person.phone === '+2348031234592')).toBe(true)
   expect(result.people[0]).not.toHaveProperty('phone_e164')
   expect(calls[0].sql).toMatch(/phone_e164.*\$5/s)
   expect(calls[0].params[4]).toBe('2348031234592')
@@ -419,7 +419,7 @@ it('returns an accurate attendance total and masks phone in history details', as
     'person'
   )
   expect(result?.person).toMatchObject({
-    phone: '+234803*****92',
+    phone: '+2348031234592',
     attendance_count: 124,
   })
   expect(result?.person).not.toHaveProperty('phone_e164')

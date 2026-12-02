@@ -1,6 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type pg from 'pg'
-import { maskPhone } from './rbac.js'
 
 const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 const shortCodeAttempts = 8
@@ -146,7 +145,7 @@ export async function listActiveCards(
       ...row
     }: Record<string, unknown> & { phone_e164: string | null }) => ({
       ...row,
-      phone: maskPhone(phone_e164),
+      phone: phone_e164,
       phone_e164,
     })
   )
@@ -175,7 +174,7 @@ export async function listUnissuedPeople(
       ...row
     }: Record<string, unknown> & { phone_e164: string | null }) => ({
       ...row,
-      phone: maskPhone(phone_e164),
+      phone: phone_e164,
       phone_e164,
     })
   )

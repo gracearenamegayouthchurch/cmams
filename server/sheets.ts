@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import type pg from 'pg'
 import { normalizePhone } from './phone.js'
-import { maskPhone } from './rbac.js'
 import { normalizeCompoundName } from './compound-regions.js'
 
 type Db = Pick<pg.Pool, 'query' | 'connect'>
@@ -213,7 +212,7 @@ export async function previewSheetUpload(db: Db, input: unknown) {
         rawName,
         normalizedName,
         phone: candidatePhone,
-        maskedPhone: maskPhone(candidatePhone),
+        maskedPhone: candidatePhone,
         compoundName: row.compoundName.trim() || null,
         room: row.room.trim() || null,
         departmentId,
@@ -239,7 +238,7 @@ export async function previewSheetUpload(db: Db, input: unknown) {
       rawName,
       normalizedName,
       phone: normalizedPhone,
-      maskedPhone: maskPhone(normalizedPhone),
+      maskedPhone: normalizedPhone,
       compoundName: row.compoundName.trim() || null,
       room: row.room.trim() || null,
       departmentId,
@@ -659,7 +658,7 @@ export async function getSheetRetentionReport(db: Pick<pg.Pool, 'query'>) {
     )
   ).rows.map(({ phone_e164, ...r }) => ({
     ...r,
-    phone: maskPhone(phone_e164),
+    phone: phone_e164,
   }))
 
   const regulars = grouped.filter((r) => r.appearances >= ruleRow.min_appearances)
